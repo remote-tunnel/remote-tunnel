@@ -2,15 +2,52 @@
 # our own: the statically linked binaries are copied to /opt/vstunnel/bin on the node and
 # mounted into stock Debian containers.
 #
+# Apply the CRD (config/crd/bases) and the server's role (config/rbac/role.yaml) first.
+#
 # It expects a Secret named vstunnel-secrets in the vstunnel namespace with the keys
-#   users.json     the users file of tunnel-server
+#   users.json     the users file of tunnel-server, for editors
 #   signing-key    base64-encoded key that signs tunnel access tokens
-#   user-token     the token the agent uses, one of those in users.json
 # created separately so that no secret ever lands in version control.
 apiVersion: v1
 kind: Namespace
 metadata:
   name: vstunnel
+---
+# The tunnel server keeps tunnels in Tunnel resources of its namespace and accepts
+# ServiceAccount tokens issued for the "remote-tunnel" audience.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: tunnel-server
+  namespace: vstunnel
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: tunnel-server
+  namespace: vstunnel
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: tunnel-server
+subjects:
+  - kind: ServiceAccount
+    name: tunnel-server
+    namespace: vstunnel
+---
+# Lets the server create TokenReviews to check the tokens agents present.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: vstunnel-tunnel-server-auth-delegator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+  - kind: ServiceAccount
+    name: tunnel-server
+    namespace: vstunnel
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -27,6 +64,7 @@ spec:
       labels:
         app: tunnel-server
     spec:
+      serviceAccountName: tunnel-server
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -42,6 +80,8 @@ spec:
             - -relay-url-from-request
             - -users-file=/etc/vstunnel/users.json
             - -signing-key-file=/etc/vstunnel/signing-key
+            - -store=kubernetes
+            - -token-review-audience=remote-tunnel
           ports:
             - name: http
               containerPort: 8080
@@ -83,6 +123,26 @@ spec:
       port: 8080
       targetPort: http
 ---
+# The development pod's identity. The Tunnel below names it as its host, so the agent
+# needs no user token: it authenticates with this ServiceAccount's projected token.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: dev-agent
+  namespace: vstunnel
+automountServiceAccountToken: false
+---
+apiVersion: remote-tunnel.github.io/v1alpha1
+kind: Tunnel
+metadata:
+  name: k8s-dev-pod
+  namespace: vstunnel
+spec:
+  owner: dev
+  displayName: k8s dev pod
+  host:
+    serviceAccount: dev-agent
+---
 # A development pod with the agent in it. Editors connect to it through the tunnel and
 # the agent starts a VS Code Server inside the pod.
 apiVersion: v1
@@ -93,6 +153,7 @@ metadata:
   labels:
     app: dev-pod
 spec:
+  serviceAccountName: dev-agent
   containers:
     - name: agent
       image: docker.io/library/debian:bookworm-slim
@@ -101,22 +162,20 @@ spec:
       args:
         - -server=http://tunnel-server.vstunnel.svc:8080
         - -tunnel=k8s-dev-pod
-        - -name=k8s dev pod
+        - -managed
+        - -token-file=/var/run/secrets/remote-tunnel/token
         - -vscode
         - -vscode-server-dir=/root/.vstunnel/servers
         # Microsoft's VS Code Server, matching the official VS Code editor.
         - -vscode-server-url=https://update.code.visualstudio.com/commit:${commit}/server-${os}-${arch}/${quality}
         - -vscode-server-binary=code-server
         - -accept-server-license-terms
-      env:
-        - name: VSTUNNEL_TOKEN
-          valueFrom:
-            secretKeyRef: { name: vstunnel-secrets, key: user-token }
       resources:
         requests: { cpu: 100m, memory: 256Mi }
         limits: { memory: 2Gi }
       volumeMounts:
         - { name: bin, mountPath: /opt/vstunnel/bin, readOnly: true }
+        - { name: tunnel-token, mountPath: /var/run/secrets/remote-tunnel, readOnly: true }
         # The slim image has no CA bundle; borrow the node's for HTTPS downloads.
         - { name: ca-certs, mountPath: /etc/ssl/certs, readOnly: true }
         - { name: workspace, mountPath: /workspace }
@@ -124,6 +183,15 @@ spec:
   volumes:
     - name: bin
       hostPath: { path: /opt/vstunnel/bin, type: Directory }
+    # A short-lived token for the tunnel server only; the kubelet rotates it and the
+    # agent rereads it before every request.
+    - name: tunnel-token
+      projected:
+        sources:
+          - serviceAccountToken:
+              audience: remote-tunnel
+              expirationSeconds: 3600
+              path: token
     - name: ca-certs
       hostPath: { path: /etc/ssl/certs, type: Directory }
     - name: workspace

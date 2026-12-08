@@ -52,6 +52,9 @@ var (
 	manageScopes      = []string{token.ScopeManage}
 	managePortsScopes = []string{token.ScopeManage, token.ScopeManagePorts, token.ScopeHost}
 	hostScopes        = []string{token.ScopeManage, token.ScopeHost}
+	// The ports of a tunnel with a host identity are declared elsewhere, such as in a
+	// Tunnel resource: host credentials may not change them.
+	declaredPortsScopes = []string{token.ScopeManage, token.ScopeManagePorts}
 )
 
 var (
@@ -257,10 +260,27 @@ func permit(c caller, tunnel Tunnel, scopes []string) *apiError {
 		}
 		return nil
 	}
-	if tunnel.Owner != c.user {
-		return errNotFound
+	if tunnel.Owner == c.user {
+		return nil
 	}
-	return nil
+	// A tunnel's host identity may do what a host token allows, and nothing more.
+	if tunnel.HostIdentity != "" && c.user == tunnel.HostIdentity && slices.Contains(scopes, token.ScopeHost) {
+		return nil
+	}
+	return errNotFound
+}
+
+// mayIssue reports whether the caller may obtain a token with scope for the tunnel:
+// a token holder only renews scopes it has, a host identity only gets host tokens.
+func mayIssue(c caller, tunnel Tunnel, scope string) bool {
+	switch {
+	case c.claims != nil:
+		return c.claims.HasScope(scope)
+	case tunnel.Owner == c.user:
+		return true
+	default:
+		return scope == token.ScopeHost
+	}
 }
 
 // access loads the tunnel named in the path and checks the caller's permission on it.
@@ -350,9 +370,9 @@ func (a *API) tunnelResponse(r *http.Request, c caller, tunnel Tunnel, includePo
 		return tunnelJSON{}, err
 	}
 	for _, scope := range scopes {
-		if c.claims != nil && !c.claims.HasScope(scope) {
+		if !mayIssue(c, tunnel, scope) {
 			return tunnelJSON{}, problem(http.StatusForbidden, "Forbidden.",
-				"A tunnel access token cannot be exchanged for a scope it does not have.")
+				"These credentials cannot obtain a token with the "+strconv.Quote(scope)+" scope.")
 		}
 		issued, issueErr := a.cfg.Signer.Issue(a.cfg.ClusterID, tunnel.ID, tunnel.Instance, []string{scope}, a.cfg.TokenTTL)
 		if issueErr != nil {
@@ -549,7 +569,8 @@ func (a *API) putTunnel(w http.ResponseWriter, r *http.Request, c caller) *apiEr
 			Created:     time.Now().UTC().Truncate(time.Second),
 			Ports:       ports,
 		}
-		if err := a.cfg.Store.Create(r.Context(), created); err != nil {
+		created, err = a.cfg.Store.Create(r.Context(), created)
+		if err != nil {
 			if errors.Is(err, ErrExists) {
 				return problem(http.StatusConflict, "Tunnel already exists.", "")
 			}
@@ -684,8 +705,23 @@ func (a *API) update(r *http.Request, tunnelID string, change func(*Tunnel) *api
 	return updated, nil
 }
 
-func (a *API) putPort(w http.ResponseWriter, r *http.Request, c caller) *apiError {
+// accessPortChange loads the tunnel for a change to its ports. A tunnel with a host
+// identity is defined elsewhere, so neither that identity nor a host token may change
+// its ports; its owner and manage tokens still may.
+func (a *API) accessPortChange(r *http.Request, c caller) (Tunnel, *apiError) {
 	tunnel, err := a.access(r, c, managePortsScopes)
+	if err != nil {
+		return Tunnel{}, err
+	}
+	if tunnel.HostIdentity != "" && permit(c, tunnel, declaredPortsScopes) != nil {
+		return Tunnel{}, problem(http.StatusForbidden, "Forbidden.",
+			"The ports of this tunnel are declared by its definition; host credentials cannot change them.")
+	}
+	return tunnel, nil
+}
+
+func (a *API) putPort(w http.ResponseWriter, r *http.Request, c caller) *apiError {
+	tunnel, err := a.accessPortChange(r, c)
 	if err != nil {
 		return err
 	}
@@ -735,7 +771,7 @@ func (a *API) putPort(w http.ResponseWriter, r *http.Request, c caller) *apiErro
 }
 
 func (a *API) deletePort(w http.ResponseWriter, r *http.Request, c caller) *apiError {
-	tunnel, err := a.access(r, c, managePortsScopes)
+	tunnel, err := a.accessPortChange(r, c)
 	if err != nil {
 		return err
 	}

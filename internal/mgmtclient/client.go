@@ -15,6 +15,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 )
 
@@ -83,24 +84,58 @@ func IsStatus(err error, status int) bool {
 // Client talks to one tunnel server on behalf of one user.
 type Client struct {
 	baseURL    string
-	userToken  string
+	userToken  TokenSource
 	httpClient *http.Client
+}
+
+// TokenSource returns the bearer token for the next request. It is called for every
+// request, so a token that is replaced on disk, such as a projected ServiceAccount
+// token, is picked up.
+type TokenSource func() (string, error)
+
+// StaticToken is a TokenSource that always returns token.
+func StaticToken(token string) TokenSource {
+	return func() (string, error) { return token, nil }
+}
+
+// FileToken is a TokenSource that reads the token from path on every request.
+func FileToken(path string) TokenSource {
+	return func() (string, error) {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return "", fmt.Errorf("reading the token file: %w", err)
+		}
+		token := strings.TrimSpace(string(data))
+		if token == "" {
+			return "", fmt.Errorf("the token file %s is empty", path)
+		}
+		return token, nil
+	}
 }
 
 // New returns a Client. baseURL is the server's http(s) base URL and userToken the
 // user's bearer token. A nil httpClient selects http.DefaultClient.
 func New(baseURL, userToken string, httpClient *http.Client) (*Client, error) {
+	if userToken == "" {
+		return nil, errors.New("mgmtclient: a user token is required")
+	}
+	return NewWithTokenSource(baseURL, StaticToken(userToken), httpClient)
+}
+
+// NewWithTokenSource returns a Client that obtains the bearer token from source for
+// every request.
+func NewWithTokenSource(baseURL string, source TokenSource, httpClient *http.Client) (*Client, error) {
 	parsed, err := url.Parse(baseURL)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
 		return nil, fmt.Errorf("mgmtclient: invalid server URL %q", baseURL)
 	}
-	if userToken == "" {
-		return nil, errors.New("mgmtclient: a user token is required")
+	if source == nil {
+		return nil, errors.New("mgmtclient: a token source is required")
 	}
 	if httpClient == nil {
 		httpClient = http.DefaultClient
 	}
-	return &Client{baseURL: strings.TrimRight(baseURL, "/"), userToken: userToken, httpClient: httpClient}, nil
+	return &Client{baseURL: strings.TrimRight(baseURL, "/"), userToken: source, httpClient: httpClient}, nil
 }
 
 // PutTunnel creates the tunnel or updates it if it exists, and returns it with the
@@ -180,7 +215,11 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 	if tunnelToken != "" {
 		req.Header.Set("Authorization", "tunnel "+tunnelToken)
 	} else {
-		req.Header.Set("Authorization", "Bearer "+c.userToken)
+		userToken, err := c.userToken()
+		if err != nil {
+			return fmt.Errorf("mgmtclient: %w", err)
+		}
+		req.Header.Set("Authorization", "Bearer "+userToken)
 	}
 
 	resp, err := c.httpClient.Do(req)

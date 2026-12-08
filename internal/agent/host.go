@@ -59,11 +59,19 @@ var tunnelIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,58}[a-z0-9]$`)
 type Config struct {
 	// ServerURL is the http(s) base URL of the tunnel server. Required.
 	ServerURL string
-	// UserToken is the bearer token of the user the tunnel belongs to. Required.
+	// UserToken is the bearer token of the user the tunnel belongs to. Exactly one of
+	// UserToken and TokenFile is required.
 	UserToken string
-	// TunnelID names the tunnel this host serves. It is created if it does not exist.
-	// Required: 3 to 60 lowercase letters, digits and hyphens.
+	// TokenFile is read for the bearer token before every management API call, so a
+	// rotated token, such as a projected ServiceAccount token, is picked up.
+	TokenFile string
+	// TunnelID names the tunnel this host serves. Unless Managed is set it is created
+	// if it does not exist. Required: 3 to 60 lowercase letters, digits and hyphens.
 	TunnelID string
+	// Managed means the tunnel is defined elsewhere, for example by a Tunnel resource:
+	// the host neither creates nor changes it, takes the ports to expose from it, and
+	// waits for it to appear if it does not exist yet. Ports must then be empty.
+	Managed bool
 	// Name is an optional display name for the tunnel.
 	Name string
 	// Ports are the local TCP ports, on 127.0.0.1, exposed to clients.
@@ -94,9 +102,9 @@ type Host struct {
 	// publicKey is the host key in SSH wire format, base64-encoded: the form clients
 	// compare against when they verify the host.
 	publicKey string
-	ports     []int
 
 	mu        sync.Mutex
+	ports     []int         // sorted; in managed mode refreshed on every connection
 	online    chan struct{} // closed while connected to the relay
 	hostToken string        // most recent host token, for unregistering on shutdown
 }
@@ -106,19 +114,25 @@ func New(cfg Config) (*Host, error) {
 	if !tunnelIDPattern.MatchString(cfg.TunnelID) {
 		return nil, fmt.Errorf("agent: invalid tunnel id %q: use 3 to 60 lowercase letters, digits and hyphens", cfg.TunnelID)
 	}
-	ports := slices.Clone(cfg.Ports)
-	if cfg.Servers != nil {
-		// The control port is served by the agent itself, not forwarded to a local port.
-		ports = append(ports, controlproto.Port)
+	if cfg.Managed && len(cfg.Ports) > 0 {
+		return nil, errors.New("agent: a managed tunnel takes its ports from the tunnel; do not configure ports")
 	}
-	slices.Sort(ports)
-	ports = slices.Compact(ports)
-	for _, port := range ports {
-		if port < 1 || port > 65535 {
-			return nil, fmt.Errorf("agent: invalid port %d", port)
-		}
+	ports, err := exposedPorts(cfg.Ports, cfg.Servers != nil)
+	if err != nil {
+		return nil, err
 	}
-	client, err := mgmtclient.New(cfg.ServerURL, cfg.UserToken, cfg.HTTPClient)
+	var tokens mgmtclient.TokenSource
+	switch {
+	case cfg.UserToken != "" && cfg.TokenFile != "":
+		return nil, errors.New("agent: set either a user token or a token file, not both")
+	case cfg.TokenFile != "":
+		tokens = mgmtclient.FileToken(cfg.TokenFile)
+	case cfg.UserToken != "":
+		tokens = mgmtclient.StaticToken(cfg.UserToken)
+	default:
+		return nil, errors.New("agent: a user token or a token file is required")
+	}
+	client, err := mgmtclient.NewWithTokenSource(cfg.ServerURL, tokens, cfg.HTTPClient)
 	if err != nil {
 		return nil, err
 	}
@@ -184,7 +198,9 @@ func (h *Host) Run(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if permanent(err) {
+		// A managed tunnel may simply not have been created yet.
+		waitingForTunnel := h.cfg.Managed && mgmtclient.IsStatus(err, http.StatusNotFound)
+		if permanent(err) && !waitingForTunnel {
 			return fmt.Errorf("agent: the tunnel server refused the request: %w", err)
 		}
 		if time.Since(started) >= stableConnection {
@@ -192,7 +208,12 @@ func (h *Host) Run(ctx context.Context) error {
 		}
 		// Spread reconnects out so many agents do not hit a restarted server at once.
 		wait := delay/2 + time.Duration(mathrand.Int64N(int64(delay/2)+1))
-		h.log.Warn("disconnected from the tunnel server", "err", err, "retry-in", wait)
+		if waitingForTunnel {
+			h.log.Warn("waiting for the tunnel: it does not exist, or does not name this agent's identity as its host",
+				"retry-in", wait)
+		} else {
+			h.log.Warn("disconnected from the tunnel server", "err", err, "retry-in", wait)
+		}
 		select {
 		case <-time.After(wait):
 		case <-ctx.Done():
@@ -211,6 +232,65 @@ func permanent(err error) bool {
 	}
 	status := apiErr.StatusCode
 	return status >= 400 && status < 500 && status != http.StatusRequestTimeout && status != http.StatusTooManyRequests
+}
+
+// exposedPorts validates the configured ports and adds the control port when this host
+// starts VS Code Servers. The control port is served by the agent itself, not forwarded
+// to a local port.
+func exposedPorts(configured []int, control bool) ([]int, error) {
+	ports := slices.Clone(configured)
+	if control {
+		ports = append(ports, controlproto.Port)
+	}
+	slices.Sort(ports)
+	ports = slices.Compact(ports)
+	for _, port := range ports {
+		if port < 1 || port > 65535 {
+			return nil, fmt.Errorf("agent: invalid port %d", port)
+		}
+	}
+	return ports, nil
+}
+
+// register obtains the tunnel and a host token for it. An unmanaged tunnel is created
+// or updated with the configured ports; a managed one is only read, and its ports
+// become the ones this host exposes.
+func (h *Host) register(ctx context.Context) (*mgmtclient.Tunnel, error) {
+	if h.cfg.Managed {
+		tunnel, err := h.client.GetTunnel(ctx, h.cfg.TunnelID, mgmtclient.ScopeHost)
+		if err != nil {
+			return nil, err
+		}
+		configured := make([]int, 0, len(tunnel.Ports))
+		for _, port := range tunnel.Ports {
+			configured = append(configured, port.PortNumber)
+		}
+		ports, err := exposedPorts(configured, h.cfg.Servers != nil)
+		if err != nil {
+			return nil, err
+		}
+		h.mu.Lock()
+		h.ports = ports
+		h.mu.Unlock()
+		return tunnel, nil
+	}
+	ports := h.exposed()
+	portList := make([]mgmtclient.Port, len(ports))
+	for i, port := range ports {
+		portList[i] = mgmtclient.Port{PortNumber: port}
+	}
+	return h.client.PutTunnel(ctx, mgmtclient.Tunnel{
+		TunnelID: h.cfg.TunnelID,
+		Name:     h.cfg.Name,
+		Ports:    portList,
+	}, mgmtclient.ScopeHost)
+}
+
+// exposed returns the ports clients may reach through this host.
+func (h *Host) exposed() []int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.ports
 }
 
 // WaitOnline blocks until the host is connected to the relay or ctx is done.
@@ -258,15 +338,7 @@ func (h *Host) unregister() {
 // serve performs one connection cycle: register, connect to the relay and serve clients
 // until the connection ends. It always returns a non-nil error.
 func (h *Host) serve(ctx context.Context) error {
-	portList := make([]mgmtclient.Port, len(h.ports))
-	for i, port := range h.ports {
-		portList[i] = mgmtclient.Port{PortNumber: port}
-	}
-	tunnel, err := h.client.PutTunnel(ctx, mgmtclient.Tunnel{
-		TunnelID: h.cfg.TunnelID,
-		Name:     h.cfg.Name,
-		Ports:    portList,
-	}, mgmtclient.ScopeHost)
+	tunnel, err := h.register(ctx)
 	if err != nil {
 		return err
 	}
@@ -298,7 +370,7 @@ func (h *Host) serve(ctx context.Context) error {
 
 	h.setOnline(true)
 	defer h.setOnline(false)
-	h.log.Info("connected to the tunnel server", "relay", endpoint.HostRelayURI, "ports", h.ports)
+	h.log.Info("connected to the tunnel server", "relay", endpoint.HostRelayURI, "ports", h.exposed())
 
 	for {
 		incoming, err := session.Accept(ctx)
@@ -395,7 +467,7 @@ type forwardRequest struct {
 
 // announcePorts tells the client which ports it can reach through this host.
 func (h *Host) announcePorts(conn *ssh.ServerConn) {
-	for _, port := range h.ports {
+	for _, port := range h.exposed() {
 		payload := ssh.Marshal(forwardRequest{Address: "127.0.0.1", Port: uint32(port)})
 		accepted, _, err := conn.SendRequest("tcpip-forward", true, payload)
 		if err != nil {
@@ -432,7 +504,7 @@ func (h *Host) handleChannel(incoming ssh.NewChannel) {
 	port := int(open.Port)
 	// Whatever address the client names, only the configured ports on the loopback
 	// interface are reachable.
-	if _, exposed := slices.BinarySearch(h.ports, port); !exposed {
+	if _, exposed := slices.BinarySearch(h.exposed(), port); !exposed {
 		_ = incoming.Reject(ssh.Prohibited, fmt.Sprintf("port %d is not forwarded by this host", port))
 		return
 	}

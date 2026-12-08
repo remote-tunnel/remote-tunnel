@@ -21,6 +21,8 @@ LOCAL_PORT="${LOCAL_PORT:-18080}"
 NAMESPACE=vstunnel
 REMOTE_BIN=/opt/vstunnel/bin
 MANIFEST="$ROOT/deploy/k8s/dev-hostpath.yaml"
+CRD="$ROOT/config/crd/bases/remote-tunnel.github.io_tunnels.yaml"
+ROLE="$ROOT/config/rbac/role.yaml"
 
 mkdir -p "$STATE"
 LOG="$STATE/k8s-dev.log"
@@ -94,19 +96,21 @@ up() {
 	# The secrets travel as files, never on a command line where ps would show them.
 	local remote_dir
 	remote_dir="$(vm mktemp -d /tmp/vstunnel-secrets.XXXXXX)"
-	for name in users.json signing-key user-token; do
+	for name in users.json signing-key; do
 		limactl copy "$STATE/$name" "$INSTANCE:$remote_dir/$name"
 	done
-	vm chmod 600 "$remote_dir/users.json" "$remote_dir/signing-key" "$remote_dir/user-token"
+	vm chmod 600 "$remote_dir/users.json" "$remote_dir/signing-key"
 	vm sudo -n kubectl --kubeconfig /etc/kubernetes/admin.conf -n "$NAMESPACE" create secret generic vstunnel-secrets \
 		--from-file=users.json="$remote_dir/users.json" \
 		--from-file=signing-key="$remote_dir/signing-key" \
-		--from-file=user-token="$remote_dir/user-token" \
 		--dry-run=client -o yaml | kube apply -f -
 	vm rm -rf "$remote_dir"
 	ok
 
-	step "apply $MANIFEST"
+	step "apply the CRD, the server role and $MANIFEST"
+	kube apply -f - < "$CRD"
+	kube wait --for=condition=Established crd/tunnels.remote-tunnel.github.io --timeout=60s
+	kube apply -f - < "$ROLE"
 	kube apply -f - < "$MANIFEST"
 	# Pick up new binaries on a re-run.
 	kube -n "$NAMESPACE" rollout restart deployment/tunnel-server
@@ -145,8 +149,11 @@ down() {
 	step "stop the port forward"
 	stop_port_forward
 	ok
-	step "delete namespace $NAMESPACE"
+	step "delete namespace $NAMESPACE and the cluster-wide objects"
 	kube delete namespace "$NAMESPACE" --ignore-not-found --wait=true --timeout=120s
+	kube delete clusterrolebinding vstunnel-tunnel-server-auth-delegator --ignore-not-found
+	kube delete clusterrole tunnel-server --ignore-not-found
+	kube delete crd tunnels.remote-tunnel.github.io --ignore-not-found
 	ok
 	step "remove $REMOTE_BIN and the port forward log from the VM"
 	vm sudo -n rm -rf /opt/vstunnel /tmp/vstunnel-port-forward.log

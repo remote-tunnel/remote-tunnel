@@ -20,6 +20,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/go-logr/logr"
+	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
+
 	"github.com/remote-tunnel/remote-tunnel/internal/management"
 	"github.com/remote-tunnel/remote-tunnel/internal/server"
 	"github.com/remote-tunnel/remote-tunnel/internal/token"
@@ -41,16 +44,24 @@ func run() error {
 	var (
 		listen         = flag.String("listen", ":8080", "address to listen on")
 		publicURL      = flag.String("public-url", "", "base URL under which hosts and clients reach this server, e.g. https://tunnel.example.com (required)")
-		usersFile      = flag.String("users-file", "", "JSON file with the users allowed to manage tunnels (required)")
+		usersFile      = flag.String("users-file", "", "JSON file with the users allowed to manage tunnels")
 		signingKeyFile = flag.String("signing-key-file", "", "file with the base64-encoded key that signs tunnel access tokens; a random key is used when empty")
 		clusterID      = flag.String("cluster-id", management.DefaultClusterID, "cluster id reported to clients")
 		relayFromHost  = flag.Bool("relay-url-from-request", false, "build the relay URL handed to each caller from the host name it used, for servers reached under several names (e.g. in-cluster and through a port forward)")
 		debug          = flag.Bool("debug", false, "enable debug logging")
+
+		storeKind     = flag.String("store", "memory", "where tunnels are kept: memory, or kubernetes for Tunnel resources")
+		namespace     = flag.String("namespace", "", "namespace of the Tunnel resources with -store kubernetes; defaults to the server pod's namespace")
+		tokenAudience = flag.String("token-review-audience", "", "also accept Kubernetes tokens issued for this audience, checked with the TokenReview API, e.g. remote-tunnel")
 	)
 	flag.Parse()
-	if *publicURL == "" || *usersFile == "" {
+	if *publicURL == "" {
 		flag.Usage()
-		return errors.New("-public-url and -users-file are required")
+		return errors.New("-public-url is required")
+	}
+	if *usersFile == "" && *tokenAudience == "" {
+		flag.Usage()
+		return errors.New("-users-file or -token-review-audience is required, or no one could sign in")
 	}
 
 	level := slog.LevelInfo
@@ -58,19 +69,54 @@ func run() error {
 		level = slog.LevelDebug
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	ctrllog.SetLogger(logr.FromSlogHandler(logger.Handler()))
 
-	users, err := loadUsers(*usersFile)
-	if err != nil {
-		return err
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	var authenticators management.Authenticators
+	users := management.StaticTokens{}
+	if *usersFile != "" {
+		var err error
+		if users, err = loadUsers(*usersFile); err != nil {
+			return err
+		}
+		authenticators = append(authenticators, users)
 	}
 	signingKey, err := loadSigningKey(*signingKeyFile, logger)
 	if err != nil {
 		return err
 	}
+
+	var store management.Store
+	var kube *kubernetesSetup
+	if *storeKind == "kubernetes" || *tokenAudience != "" {
+		if kube, err = newKubernetesSetup(*namespace); err != nil {
+			return err
+		}
+	}
+	switch *storeKind {
+	case "memory":
+	case "kubernetes":
+		if store, err = kube.store(); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("unknown -store %q: use memory or kubernetes", *storeKind)
+	}
+	if *tokenAudience != "" {
+		review, err := kube.tokenReview(*tokenAudience)
+		if err != nil {
+			return err
+		}
+		authenticators = append(authenticators, review)
+	}
+
 	tunnelServer, err := server.New(server.Config{
 		PublicURL:     *publicURL,
-		Authenticator: users,
+		Authenticator: authenticators,
 		SigningKey:    signingKey,
+		Store:         store,
 		ClusterID:     *clusterID,
 
 		RelayURLFromRequest: *relayFromHost,
@@ -79,18 +125,22 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if *storeKind == "kubernetes" {
+		// Tunnels can also be deleted with kubectl; drop their hosts when that happens.
+		if err := kube.watchDeletions(ctx, logger, tunnelServer.DisconnectHost); err != nil {
+			return err
+		}
+	}
 
 	httpServer := &http.Server{
 		Addr:              *listen,
 		Handler:           tunnelServer.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpServer.ListenAndServe() }()
-	logger.Info("tunnel server listening", "listen", *listen, "public-url", *publicURL, "users", len(users))
+	logger.Info("tunnel server listening", "listen", *listen, "public-url", *publicURL,
+		"users", len(users), "store", *storeKind, "token-review-audience", *tokenAudience)
 
 	select {
 	case err := <-serveErr:
