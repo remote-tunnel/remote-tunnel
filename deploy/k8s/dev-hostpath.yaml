@@ -1,0 +1,132 @@
+# Test deployment for a single-node development cluster, without container images of
+# our own: the statically linked binaries are copied to /opt/vstunnel/bin on the node and
+# mounted into stock Debian containers.
+#
+# It expects a Secret named vstunnel-secrets in the vstunnel namespace with the keys
+#   users.json     the users file of tunnel-server
+#   signing-key    base64-encoded key that signs tunnel access tokens
+#   user-token     the token the agent uses, one of those in users.json
+# created separately so that no secret ever lands in version control.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: vstunnel
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tunnel-server
+  namespace: vstunnel
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: tunnel-server
+  template:
+    metadata:
+      labels:
+        app: tunnel-server
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+      containers:
+        - name: server
+          image: docker.io/library/debian:bookworm-slim
+          command: ["/opt/vstunnel/bin/tunnel-server"]
+          args:
+            - -listen=:8080
+            - -public-url=http://tunnel-server.vstunnel.svc:8080
+            # Agents reach the server in the cluster, clients through a port forward.
+            - -relay-url-from-request
+            - -users-file=/etc/vstunnel/users.json
+            - -signing-key-file=/etc/vstunnel/signing-key
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 50m, memory: 32Mi }
+            limits: { memory: 128Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: bin, mountPath: /opt/vstunnel/bin, readOnly: true }
+            - { name: secrets, mountPath: /etc/vstunnel, readOnly: true }
+      volumes:
+        - name: bin
+          hostPath: { path: /opt/vstunnel/bin, type: Directory }
+        - name: secrets
+          secret:
+            secretName: vstunnel-secrets
+            items:
+              - { key: users.json, path: users.json }
+              - { key: signing-key, path: signing-key }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tunnel-server
+  namespace: vstunnel
+spec:
+  selector:
+    app: tunnel-server
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+# A development pod with the agent in it. Editors connect to it through the tunnel and
+# the agent starts a VS Code Server inside the pod.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: dev-pod
+  namespace: vstunnel
+  labels:
+    app: dev-pod
+spec:
+  containers:
+    - name: agent
+      image: docker.io/library/debian:bookworm-slim
+      workingDir: /workspace
+      command: ["/opt/vstunnel/bin/tunnel-agent"]
+      args:
+        - -server=http://tunnel-server.vstunnel.svc:8080
+        - -tunnel=k8s-dev-pod
+        - -name=k8s dev pod
+        - -vscode
+        - -vscode-server-dir=/root/.vstunnel/servers
+        # Microsoft's VS Code Server, matching the official VS Code editor.
+        - -vscode-server-url=https://update.code.visualstudio.com/commit:${commit}/server-${os}-${arch}/${quality}
+        - -vscode-server-binary=code-server
+        - -accept-server-license-terms
+      env:
+        - name: VSTUNNEL_TOKEN
+          valueFrom:
+            secretKeyRef: { name: vstunnel-secrets, key: user-token }
+      resources:
+        requests: { cpu: 100m, memory: 256Mi }
+        limits: { memory: 2Gi }
+      volumeMounts:
+        - { name: bin, mountPath: /opt/vstunnel/bin, readOnly: true }
+        # The slim image has no CA bundle; borrow the node's for HTTPS downloads.
+        - { name: ca-certs, mountPath: /etc/ssl/certs, readOnly: true }
+        - { name: workspace, mountPath: /workspace }
+        - { name: servers, mountPath: /root/.vstunnel }
+  volumes:
+    - name: bin
+      hostPath: { path: /opt/vstunnel/bin, type: Directory }
+    - name: ca-certs
+      hostPath: { path: /etc/ssl/certs, type: Directory }
+    - name: workspace
+      emptyDir: {}
+    - name: servers
+      emptyDir: {}

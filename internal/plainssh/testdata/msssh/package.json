@@ -1,0 +1,8 @@
+{
+  "name": "plainssh-interop-peer",
+  "description": "Interop test peer: runs Microsoft's SSH library against plainssh to verify its wire behavior.",
+  "private": true,
+  "devDependencies": {
+    "@microsoft/dev-tunnels-ssh": "3.12.42"
+  }
+}

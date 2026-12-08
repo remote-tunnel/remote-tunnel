@@ -1,0 +1,10 @@
+# Build output
+/tunnel-server
+/tunnel-agent
+/bin/
+
+# npm dependencies of the interop test drivers
+node_modules/
+
+# Local debugging artifacts: binaries, generated secrets and logs. Never committed.
+.dev/
