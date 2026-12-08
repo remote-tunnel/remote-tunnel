@@ -23,13 +23,14 @@ const extensionDirEnv = "REMOTE_TUNNEL_EXTENSION_DIR"
 // extension's managed connection and the server socket: management API lookup, relay,
 // end-to-end SSH, control protocol and the server bridge.
 //
-// The extension lives in its own repository (remote-tunnel/vscode-remote-tunnel). Point
+// The extension lives in its own repository (remote-tunnel/vscode-extension). Point
 // REMOTE_TUNNEL_EXTENSION_DIR at a compiled checkout of it to run this test; it is
-// skipped otherwise, and when Node.js is missing:
+// skipped otherwise, and when Node.js is missing. From the root of this repository:
 //
-//	git clone https://github.com/remote-tunnel/vscode-remote-tunnel
-//	cd vscode-remote-tunnel && npm install && npm run compile
-//	REMOTE_TUNNEL_EXTENSION_DIR=$PWD go test ./internal/agent -run EndToEndWithTheExtension
+//	git clone https://github.com/remote-tunnel/vscode-extension ../vscode-extension
+//	npm --prefix ../vscode-extension install
+//	npm --prefix ../vscode-extension run compile
+//	REMOTE_TUNNEL_EXTENSION_DIR=$PWD/../vscode-extension go test ./internal/agent -run EndToEndWithTheExtension
 func TestEndToEndWithTheExtension(t *testing.T) {
 	extension := os.Getenv(extensionDirEnv)
 	if extension == "" {

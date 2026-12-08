@@ -11,7 +11,7 @@ This repository holds the Go side:
 | `tunnel-server` | Management API (tunnels, ports, endpoints, access tokens) and the relay that hosts and clients meet through |
 | `tunnel-agent` | Runs next to the code. Connects out to the server, forwards local ports and, with `-vscode`, starts VS Code Servers for editors |
 
-The editor side is the [vscode-remote-tunnel](https://github.com/remote-tunnel/vscode-remote-tunnel)
+The editor side is the [vscode-extension](https://github.com/remote-tunnel/vscode-extension)
 extension.
 
 > **Status:** early and experimental. The server keeps its state in memory and
