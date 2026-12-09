@@ -32,8 +32,11 @@ import (
 const (
 	testTimeout   = 15 * time.Second
 	testUserToken = "agent-test-user-token"
-	otherToken    = "agent-test-other-token"
-	testTunnelID  = "agent-test-tunnel"
+	// relayRetryWindow is how long a test client retries a relay that does not have
+	// the host registered yet.
+	relayRetryWindow = 5 * time.Second
+	otherToken       = "agent-test-other-token"
+	testTunnelID     = "agent-test-tunnel"
 )
 
 func testContext(t *testing.T) context.Context {
@@ -180,12 +183,27 @@ func connectClient(t *testing.T, baseURL string) (*testClient, error) {
 	header := http.Header{}
 	header.Set("Authorization", "tunnel "+tunnel.AccessTokens[mgmtclient.ScopeConnect])
 	dialer := websocket.Dialer{Subprotocols: []string{"tunnel-relay-client"}, HandshakeTimeout: testTimeout}
-	ws, resp, err := dialer.DialContext(ctx, endpoint.ClientRelayURI, header)
-	if err != nil {
-		if resp != nil {
+	// The host considers itself online once its side of the SSH handshake with the
+	// relay is done, a moment before the relay has registered it; meanwhile the relay
+	// answers 502. Retry that, as the Dev Tunnels clients do.
+	var ws *websocket.Conn
+	for retryUntil := time.Now().Add(relayRetryWindow); ; {
+		var resp *http.Response
+		ws, resp, err = dialer.DialContext(ctx, endpoint.ClientRelayURI, header)
+		if err == nil {
+			break
+		}
+		if resp == nil {
+			return nil, err
+		}
+		if resp.StatusCode != http.StatusBadGateway || time.Now().After(retryUntil) {
 			return nil, fmt.Errorf("relay status %d", resp.StatusCode)
 		}
-		return nil, err
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
 	t.Cleanup(func() { ws.Close() })
 
