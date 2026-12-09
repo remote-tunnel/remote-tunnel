@@ -1,7 +1,9 @@
 # Images of the server, the operator and the agent. They are named
 # <registry>/tunnel-server, <registry>/tunnel-operator and <registry>/tunnel-agent and
-# tagged with the chart's appVersion unless overridden. No images are published yet:
-# build your own from the static binaries, or use devHostPath.
+# tagged with the chart's appVersion unless overridden. A release tag v<appVersion>
+# publishes them (.github/workflows/images.yml); to use your own, build them from the
+# repository's Dockerfile and point image.registry at your registry. devHostPath runs
+# the binaries without any image of ours.
 image:
   registry: ghcr.io/remote-tunnel
   tag: ""

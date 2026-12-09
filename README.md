@@ -134,9 +134,9 @@ spec:
   exits.
 - The operator needs `-server-url`, the server's URL as seen from pods, and
   `-agent-image`, an image holding the agent at `/tunnel-agent` (or `-agent-command`).
-  No such image is published yet; build one from the static binary, for example
-  `FROM scratch` plus `COPY tunnel-agent /tunnel-agent`. The development setup below
-  copies the agent from the node instead (`-agent-host-path`).
+  The repository's `Dockerfile` builds that image (target `tunnel-agent`); see
+  [Images](#images). The development setup below copies the agent from the node
+  instead (`-agent-host-path`).
 - Anyone who can create Workspaces or Tunnels in the server's namespace can name any
   user as their owner, and that user's editor then lists a machine they control. Give
   write access to those resources in that namespace to administrators only.
@@ -199,9 +199,9 @@ helm install remote-tunnel charts/remote-tunnel --namespace remote-tunnel --crea
   every issued token.
 - The server always runs as one replica and is replaced, not rolled, on upgrade.
 - The images default to `ghcr.io/remote-tunnel/tunnel-{server,operator,agent}` tagged
-  with the chart's appVersion, which are not published yet. On a single-node
-  development cluster, `devHostPath.enabled=true` runs the binaries from a node
-  directory instead; see [`ci/dev-hostpath-values.yaml`](charts/remote-tunnel/ci/dev-hostpath-values.yaml).
+  with the chart's appVersion; see [Images](#images). On a single-node development
+  cluster, `devHostPath.enabled=true` runs the binaries from a node directory instead;
+  see [`ci/dev-hostpath-values.yaml`](charts/remote-tunnel/ci/dev-hostpath-values.yaml).
 - Helm installs the CRDs in `crds/` but never upgrades or deletes them: after a chart
   upgrade that changes them, apply `charts/remote-tunnel/crds/` yourself.
 
@@ -220,6 +220,24 @@ scripts/k8s-dev.sh status
 scripts/k8s-dev.sh down
 ```
 
+### Images
+
+The [`Dockerfile`](Dockerfile) builds one image per binary, each alone at `/<name>` in
+a distroless static image that runs as uid 65532:
+
+```sh
+docker buildx build --target tunnel-server   -t <registry>/tunnel-server:<tag> .
+docker buildx build --target tunnel-operator -t <registry>/tunnel-operator:<tag> .
+docker buildx build --target tunnel-agent    -t <registry>/tunnel-agent:<tag> .
+```
+
+[`.github/workflows/images.yml`](.github/workflows/images.yml) builds them for
+linux/amd64 and linux/arm64 on every pull request, and on a tag `v<version>` pushes
+them to `ghcr.io/<owner>/tunnel-*:<version>` and `:<major>.<minor>`. The tag must
+equal the chart's `appVersion`, so the chart finds its images; the workflow refuses
+any other. New GitHub packages
+are private: make them public, or give the cluster an `imagePullSecrets` entry.
+
 ## Tests
 
 ```sh
@@ -237,6 +255,10 @@ dependencies are installed:
 The end-to-end test with the editor extension needs a compiled checkout of it; see
 `internal/agent/extension_e2e_test.go`.
 
+[CI](.github/workflows/ci.yml) runs `gofmt`, `go vet` and the tests on every pull
+request, plus `make verify-manifests` (generated files and the chart's copies of them
+are current) and `make chart-lint`.
+
 ## Layout
 
 | Path | Contents |
@@ -251,6 +273,7 @@ The end-to-end test with the editor extension needs a compiled checkout of it; s
 | `api/v1alpha1`, `internal/kubestore`, `internal/kubeauth` | Tunnel and Workspace types, the Kubernetes store, TokenReview authentication |
 | `internal/controller` | The operator's Workspace controller |
 | `config/`, `charts/remote-tunnel` | Generated CRDs and RBAC, the Helm chart |
+| `Dockerfile`, `.github/workflows` | Container images, CI and image publishing |
 
 ## License
 
