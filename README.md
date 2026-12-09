@@ -4,18 +4,23 @@ A self-hosted tunnel for remote development: open a folder on a bare-metal machi
 inside a Kubernetes pod from your editor, through a server you run yourself, with no
 inbound ports on the machine.
 
-This repository holds the Go side:
+This repository holds the Go side and its Kubernetes deployment:
 
 | Component | What it does |
 |---|---|
 | `tunnel-server` | Management API (tunnels, ports, endpoints, access tokens) and the relay that hosts and clients meet through |
 | `tunnel-agent` | Runs next to the code. Connects out to the server, forwards local ports and, with `-vscode`, starts VS Code Servers for editors |
+| `tunnel-operator` | Kubernetes operator that turns `Workspace` resources into development pods running the agent |
+| `charts/remote-tunnel` | Helm chart installing the server, the operator and the CRDs |
 
 The editor side is the [vscode-extension](https://github.com/remote-tunnel/vscode-extension)
 extension.
 
-> **Status:** early and experimental. The server keeps its state in memory and
-> authenticates users with static tokens.
+> **Status:** early and experimental; the `v1alpha1` APIs may change. The server keeps
+> tunnels in memory (lost on restart) or, in Kubernetes, in `Tunnel` resources. Editor
+> users sign in with static tokens from a users file; agents in pods use ServiceAccount
+> tokens. The server runs as a single process: hosts connect to one relay, so it does
+> not scale out yet.
 
 ## How it works
 
@@ -135,8 +140,8 @@ spec:
 - The operator needs `-server-url`, the server's URL as seen from pods, and
   `-agent-image`, an image holding the agent at `/tunnel-agent` (or `-agent-command`).
   The repository's `Dockerfile` builds that image (target `tunnel-agent`); see
-  [Images](#images). The development setup below copies the agent from the node
-  instead (`-agent-host-path`).
+  [Container images](#container-images). The development setup below copies the agent
+  from the node instead (`-agent-host-path`).
 - Anyone who can create Workspaces or Tunnels in the server's namespace can name any
   user as their owner, and that user's editor then lists a machine they control. Give
   write access to those resources in that namespace to administrators only.
@@ -199,9 +204,10 @@ helm install remote-tunnel charts/remote-tunnel --namespace remote-tunnel --crea
   every issued token.
 - The server always runs as one replica and is replaced, not rolled, on upgrade.
 - The images default to `ghcr.io/remote-tunnel/tunnel-{server,operator,agent}` tagged
-  with the chart's appVersion; see [Images](#images). On a single-node development
-  cluster, `devHostPath.enabled=true` runs the binaries from a node directory instead;
-  see [`ci/dev-hostpath-values.yaml`](charts/remote-tunnel/ci/dev-hostpath-values.yaml).
+  with the chart's appVersion; see [Container images](#container-images). On a
+  single-node development cluster, `devHostPath.enabled=true` runs the binaries from a
+  node directory instead; see
+  [`ci/dev-hostpath-values.yaml`](charts/remote-tunnel/ci/dev-hostpath-values.yaml).
 - Helm installs the CRDs in `crds/` but never upgrades or deletes them: after a chart
   upgrade that changes them, apply `charts/remote-tunnel/crds/` yourself.
 
@@ -220,7 +226,7 @@ scripts/k8s-dev.sh status
 scripts/k8s-dev.sh down
 ```
 
-### Images
+## Container images
 
 The [`Dockerfile`](Dockerfile) builds one image per binary, each alone at `/<name>` in
 a distroless static image that runs as uid 65532:
