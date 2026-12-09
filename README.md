@@ -18,9 +18,8 @@ extension.
 
 > **Status:** early and experimental; the `v1alpha1` APIs may change. The server keeps
 > tunnels in memory (lost on restart) or, in Kubernetes, in `Tunnel` resources. Editor
-> users sign in with static tokens from a users file or with ID tokens of an OpenID
-> Connect provider (the extension cannot sign in with one yet); agents in pods use
-> ServiceAccount tokens. The server runs as a single process: hosts connect to one relay, so it does
+> users sign in with static tokens from a users file or, in the browser, with an OpenID
+> Connect provider; agents in pods use ServiceAccount tokens. The server runs as a single process: hosts connect to one relay, so it does
 > not scale out yet.
 
 ## How it works

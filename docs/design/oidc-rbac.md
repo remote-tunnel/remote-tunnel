@@ -1,7 +1,6 @@
 # OIDC sign-in and access policies
 
-Status: phase 1 is implemented in the server and the chart; the extension's sign-in and
-phase 2 are not.
+Status: phase 1 is implemented (server, chart and extension); phase 2 is not.
 
 This document plans two changes to who may use the tunnel server:
 
