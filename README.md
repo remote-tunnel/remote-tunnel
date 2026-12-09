@@ -204,6 +204,14 @@ spec:
   # command: [my-daemon]            # optional: runs next to the agent
 ```
 
+[`deploy/k8s/example.yaml`](deploy/k8s/example.yaml) is a complete Workspace with every
+field explained, ready to apply once the chart is installed:
+
+```sh
+kubectl apply -n remote-tunnel -f deploy/k8s/example.yaml
+kubectl get workspace alice-dev -n remote-tunnel   # PHASE becomes Running
+```
+
 - Workspaces must live in the tunnel server's namespace, where the operator runs; it
   needs the role in [`config/rbac/operator/role.yaml`](config/rbac/operator/role.yaml)
   there.
@@ -354,6 +362,7 @@ are current) and `make chart-lint`.
 | `api/v1alpha1`, `internal/kubestore`, `internal/kubeauth` | Tunnel and Workspace types, the Kubernetes store, TokenReview authentication |
 | `internal/controller` | The operator's Workspace controller |
 | `config/`, `charts/remote-tunnel` | Generated CRDs and RBAC, the Helm chart |
+| `deploy/k8s` | An example Workspace, the development setup's manifests |
 | `Dockerfile`, `.github/workflows` | Container images, CI and image publishing |
 
 ## License
