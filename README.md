@@ -249,19 +249,19 @@ copies the CRDs and RBAC rules into the Helm chart.
 [`charts/remote-tunnel`](charts/remote-tunnel) installs the CRDs, the server and the
 operator into one namespace:
 
-Editors outside the cluster reach the server through an Ingress, a node port, or
-both; workspace agents always use the in-cluster Service.
+Editors outside the cluster reach the server in one of two ways, chosen with
+`server.expose`: on a node port (`NodePort`, the default) or through an Ingress
+(`Ingress`). Workspace agents always use the in-cluster Service.
 
 ```sh
-# Through an Ingress, with TLS terminated there
+# On node port 30080 of every node, without an ingress controller (plain HTTP)
+helm install remote-tunnel charts/remote-tunnel --namespace remote-tunnel --create-namespace \
+  --set server.publicURL=http://192.0.2.10:30080
+
+# Through an Ingress, with TLS terminated there; the Service stays ClusterIP
 helm install remote-tunnel charts/remote-tunnel --namespace remote-tunnel --create-namespace \
   --set server.publicURL=https://tunnel.example.com \
-  --set server.ingress.enabled=true --set server.ingress.host=tunnel.example.com
-
-# On a node port, without an ingress controller (plain HTTP)
-helm install remote-tunnel charts/remote-tunnel --namespace remote-tunnel --create-namespace \
-  --set server.publicURL=http://192.0.2.10:30080 \
-  --set server.service.type=NodePort --set server.service.nodePort=30080
+  --set server.expose=Ingress --set server.ingress.host=tunnel.example.com
 ```
 
 - The relay keeps WebSockets open while an editor is connected, so the ingress
@@ -271,8 +271,10 @@ helm install remote-tunnel charts/remote-tunnel --namespace remote-tunnel --crea
   with Traefik v3.8 and its default timeouts (see
   [`ci/ingress-values.yaml`](charts/remote-tunnel/ci/ingress-values.yaml)).
 - A node port serves plain HTTP, so access tokens cross the network unencrypted; keep
-  it to trusted networks or put TLS in front. `server.service.type=LoadBalancer`
-  works the same way where the cluster has a load balancer.
+  it to trusted networks or put TLS in front. The port is `server.service.nodePort`
+  (30080 by default). Set it to `null` to let Kubernetes pick a free one: install with
+  a provisional `server.publicURL` (it is required), then look the port up and
+  `helm upgrade` with the real address.
 - `server.relayURLFromRequest` (on by default) hands every caller relay URLs under
   the address it used, which is what lets editors and in-cluster agents reach the
   same server under different names.

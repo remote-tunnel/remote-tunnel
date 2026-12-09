@@ -1,11 +1,9 @@
-# Editors reach the server through an Ingress with TLS (here Traefik's ingress class),
-# and also on a node port.
+# Editors reach the server through an Ingress with TLS (here Traefik's ingress class);
+# the Service stays ClusterIP.
 server:
   publicURL: https://tunnel.example.com
-  service:
-    type: NodePort
+  expose: Ingress
   ingress:
-    enabled: true
     className: traefik
     host: tunnel.example.com
     tls:

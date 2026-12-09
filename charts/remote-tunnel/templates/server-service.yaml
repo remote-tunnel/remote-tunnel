@@ -8,17 +8,11 @@ metadata:
   annotations:
     {{- toYaml . | nindent 4 }}
   {{- end }}
-{{- $type := .Values.server.service.type }}
-{{- $external := or (eq $type "NodePort") (eq $type "LoadBalancer") }}
-{{- if not (has $type (list "ClusterIP" "NodePort" "LoadBalancer")) }}
-{{- fail "server.service.type must be ClusterIP, NodePort or LoadBalancer" }}
-{{- end }}
-{{- if and .Values.server.service.nodePort (not $external) }}
-{{- fail "server.service.nodePort needs server.service.type NodePort or LoadBalancer" }}
-{{- end }}
+{{- /* With expose Ingress the Ingress reaches the server; nothing else needs a node port. */}}
+{{- $nodePort := eq .Values.server.expose "NodePort" }}
 spec:
-  type: {{ $type }}
-  {{- if and $external .Values.server.service.externalTrafficPolicy }}
+  type: {{ ternary "NodePort" "ClusterIP" $nodePort }}
+  {{- if and $nodePort .Values.server.service.externalTrafficPolicy }}
   externalTrafficPolicy: {{ .Values.server.service.externalTrafficPolicy }}
   {{- end }}
   selector:
@@ -27,6 +21,6 @@ spec:
     - name: http
       port: {{ .Values.server.service.port }}
       targetPort: http
-      {{- if and $external .Values.server.service.nodePort }}
+      {{- if and $nodePort .Values.server.service.nodePort }}
       nodePort: {{ .Values.server.service.nodePort }}
       {{- end }}
