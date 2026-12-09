@@ -21,7 +21,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -86,15 +85,9 @@ type InstallerConfig struct {
 	// Binary is the name of the server executable in the archive's bin directory, for
 	// example "codium-server". Required with DownloadURL.
 	Binary string
-	// AcceptLicense passes --accept-server-license-terms to the server named by
-	// DownloadURL. Set it only after reading and accepting that server's license.
-	AcceptLicense bool
 	// Default names the distribution for editors that do not name theirs; empty
 	// selects "vscodium".
 	Default string
-	// AcceptLicenses names the distributions whose license was read and accepted.
-	// The agent refuses to start the server of another distribution that has one.
-	AcceptLicenses []string
 	// StartTimeout bounds how long a started server may take to listen. Zero selects a
 	// default.
 	StartTimeout time.Duration
@@ -130,12 +123,8 @@ func NewInstaller(cfg InstallerConfig) (*Installer, error) {
 	if cfg.Default == "" {
 		cfg.Default = "vscodium"
 	}
-	def, ok := distributionByName(Distributions, cfg.Default)
-	if !ok {
+	if _, ok := distributionByName(Distributions, cfg.Default); !ok {
 		return nil, fmt.Errorf("agent: unknown default server distribution %q; one of %s", cfg.Default, strings.Join(DistributionNames(), ", "))
-	}
-	if def.License && cfg.DownloadURL == "" && !slices.Contains(cfg.AcceptLicenses, def.Name) {
-		return nil, fmt.Errorf("agent: the default server %s is not free software: accept its license with -accept-server-license-terms=%s after reading it, or pick another default", def.Name, def.Name)
 	}
 	if runtime.GOOS == "windows" {
 		return nil, errors.New("agent: launching VS Code Servers is not supported on Windows")
@@ -213,7 +202,7 @@ func (i *Installer) Ensure(ctx context.Context, request ServerRequest) (string, 
 		}
 	}
 	logf("Starting VS Code Server")
-	record, err := i.start(ctx, request, installDir, binary, dist.License || i.cfg.AcceptLicense && dist.Name == customDistribution)
+	record, err := i.start(ctx, request, installDir, binary)
 	if err != nil {
 		return "", fmt.Errorf("starting the server: %w", err)
 	}
@@ -284,9 +273,6 @@ func (i *Installer) distribution(request ServerRequest) (Distribution, error) {
 		if dist, ok = distributionByServerApp(i.dists, request.ServerApp); !ok {
 			return Distribution{}, fmt.Errorf("this host does not know where to download %s builds; start its agent with -vscode-server-url and -vscode-server-binary", request.ServerApp)
 		}
-	}
-	if dist.License && !slices.Contains(i.cfg.AcceptLicenses, dist.Name) {
-		return Distribution{}, fmt.Errorf("%s is not free software, and its license has not been accepted on this host: after reading it, start the agent with -accept-server-license-terms=%s (for a Workspace, list %s in spec.vscode.acceptLicenses)", dist.ServerApp, dist.Name, dist.Name)
 	}
 	for _, url := range dist.DownloadURLs {
 		if strings.Contains(url, "${ide_version}") && request.IDEVersion == "" {
@@ -602,7 +588,7 @@ func withZipEntry(entry *zip.File, use func(io.Reader) error) error {
 }
 
 // start launches the server and waits until it accepts connections on its socket.
-func (i *Installer) start(ctx context.Context, request ServerRequest, installDir, binary string, acceptLicense bool) (runningRecord, error) {
+func (i *Installer) start(ctx context.Context, request ServerRequest, installDir, binary string) (runningRecord, error) {
 	// A unix socket path is limited to about a hundred bytes, so it goes in the
 	// temporary directory rather than under the install directory.
 	socketName, err := randomName("vst-")
@@ -631,14 +617,15 @@ func (i *Installer) start(ctx context.Context, request ServerRequest, installDir
 	}
 	defer logFile.Close()
 
+	// Running the agent accepts the license of every server it starts, so the server
+	// never stops to ask. The option is in the server options of Code - OSS, so the
+	// servers of VSCodium and other free builds accept it too.
 	args := []string{
 		"--start-server",
 		"--enable-remote-auto-shutdown",
+		"--accept-server-license-terms",
 		"--socket-path=" + socket,
 		"--connection-token-file=" + tokenFile,
-	}
-	if acceptLicense {
-		args = append(args, "--accept-server-license-terms")
 	}
 	cmd := exec.Command(binary, args...)
 	cmd.Stdout = logFile

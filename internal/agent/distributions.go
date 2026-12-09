@@ -1,15 +1,11 @@
 package agent
 
-import (
-	"fmt"
-	"slices"
-	"strings"
-)
+import "slices"
 
 // Distribution describes where the VS Code Server builds of one editor come from. The
 // editor names its distribution by product.json's serverApplicationName.
 type Distribution struct {
-	// Name identifies the distribution in license settings, e.g. "vscode".
+	// Name identifies the distribution in -vscode-server-default, e.g. "vscode".
 	Name string
 	// ServerApp is product.json's serverApplicationName of the editor and its server.
 	ServerApp string
@@ -25,9 +21,6 @@ type Distribution struct {
 	Arch map[string]string
 	// Binary is the server executable in the archive's bin directory.
 	Binary string
-	// License marks a server that is not free software: the agent starts it only when
-	// its license was accepted, and then passes --accept-server-license-terms.
-	License bool
 }
 
 const (
@@ -60,27 +53,27 @@ var Distributions = []Distribution{
 	},
 	{
 		Name: "vscode", ServerApp: "code-server", DataFolder: ".vscode-server",
-		DownloadURLs: []string{vscodeServerURL}, Binary: "code-server", License: true,
+		DownloadURLs: []string{vscodeServerURL}, Binary: "code-server",
 	},
 	{
 		Name: "vscode", ServerApp: "code-server-insiders", DataFolder: ".vscode-server-insiders",
-		DownloadURLs: []string{vscodeServerURL}, Binary: "code-server-insiders", License: true,
+		DownloadURLs: []string{vscodeServerURL}, Binary: "code-server-insiders",
 	},
 	{
 		Name: "cursor", ServerApp: "cursor-server", DataFolder: ".cursor-server",
-		DownloadURLs: []string{cursorServerURL}, Binary: "cursor-server", License: true,
+		DownloadURLs: []string{cursorServerURL}, Binary: "cursor-server",
 	},
 	{
 		Name: "antigravity", ServerApp: "antigravity-ide-server", DataFolder: ".antigravity-ide-server",
 		DownloadURLs: antigravityServerURLs("Antigravity%20IDE-reh.tar.gz"),
 		Arch:         map[string]string{"arm64": "arm"},
-		Binary:       "antigravity-ide-server", License: true,
+		Binary:       "antigravity-ide-server",
 	},
 	{
 		Name: "antigravity", ServerApp: "antigravity-ide-server-insiders", DataFolder: ".antigravity-ide-server-insiders",
 		DownloadURLs: antigravityServerURLs("Antigravity%20IDE%20-%20Insiders-reh.tar.gz"),
 		Arch:         map[string]string{"arm64": "arm"},
-		Binary:       "antigravity-ide-server-insiders", License: true,
+		Binary:       "antigravity-ide-server-insiders",
 	},
 }
 
@@ -89,18 +82,6 @@ func DistributionNames() []string {
 	var names []string
 	for _, d := range Distributions {
 		if !slices.Contains(names, d.Name) {
-			names = append(names, d.Name)
-		}
-	}
-	return names
-}
-
-// LicensedDistributionNames lists the names of the distributions whose license must be
-// accepted.
-func LicensedDistributionNames() []string {
-	var names []string
-	for _, d := range Distributions {
-		if d.License && !slices.Contains(names, d.Name) {
 			names = append(names, d.Name)
 		}
 	}
@@ -124,28 +105,4 @@ func distributionByServerApp(dists []Distribution, app string) (Distribution, bo
 		}
 	}
 	return Distribution{}, false
-}
-
-// ParseLicenses parses the value of -accept-server-license-terms: a comma-separated list
-// of distribution names. "true" (the flag without a value) is the setting from before
-// there were several distributions: it accepts the license of a server named with
-// -vscode-server-url and of Microsoft's VS Code Server.
-func ParseLicenses(value string) (custom bool, names []string, err error) {
-	switch value {
-	case "", "false":
-		return false, nil, nil
-	case "true":
-		return true, []string{"vscode"}, nil
-	}
-	licensed := LicensedDistributionNames()
-	for _, name := range strings.Split(value, ",") {
-		name = strings.TrimSpace(name)
-		if !slices.Contains(licensed, name) {
-			return false, nil, fmt.Errorf("unknown server license %q; one of %s", name, strings.Join(licensed, ", "))
-		}
-		if !slices.Contains(names, name) {
-			names = append(names, name)
-		}
-	}
-	return false, names, nil
 }

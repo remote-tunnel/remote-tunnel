@@ -184,7 +184,7 @@ func TestWorkspaceLifecycle(t *testing.T) {
 			t.Errorf("agent args %v lack %s", main.Args, want)
 		}
 	}
-	if slices.Contains(main.Args, "--") || slices.Contains(main.Args, "-accept-server-license-terms") {
+	if slices.Contains(main.Args, "--") || slices.Contains(main.Args, "-vscode-server-default=vscodium") {
 		t.Errorf("unexpected agent args: %v", main.Args)
 	}
 	var token *corev1.ServiceAccountTokenProjection
@@ -252,7 +252,7 @@ func TestWorkspaceChangeReplacesPod(t *testing.T) {
 	ws.Spec.Image = "ghcr.io/acme/dev-go:1.28"
 	ws.Spec.Command = []string{"sleep"}
 	ws.Spec.Args = []string{"infinity"}
-	ws.Spec.VSCode = v1alpha1.WorkspaceVSCode{Server: v1alpha1.VSCodeServerVSCode, AcceptLicenses: []string{"vscode", "antigravity"}}
+	ws.Spec.VSCode = v1alpha1.WorkspaceVSCode{Server: v1alpha1.VSCodeServerVSCode}
 	if err := f.client.Update(context.Background(), ws); err != nil {
 		t.Fatal(err)
 	}
@@ -271,10 +271,8 @@ func TestWorkspaceChangeReplacesPod(t *testing.T) {
 	if !slices.Equal(args[len(args)-3:], []string{"--", "sleep", "infinity"}) {
 		t.Errorf("the command must follow --: %v", args)
 	}
-	for _, want := range []string{"-vscode-server-default=vscode", "-accept-server-license-terms=vscode,antigravity"} {
-		if !slices.Contains(args, want) {
-			t.Errorf("agent args %v lack %s", args, want)
-		}
+	if !slices.Contains(args, "-vscode-server-default=vscode") {
+		t.Errorf("agent args %v lack -vscode-server-default=vscode", args)
 	}
 
 	// An ended pod is replaced too.

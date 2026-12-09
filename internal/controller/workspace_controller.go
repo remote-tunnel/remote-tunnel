@@ -436,13 +436,10 @@ func (r *WorkspaceReconciler) agentArgs(ws *v1alpha1.Workspace) []string {
 		// restart unless the image puts the home directory on persistent storage.
 		"-vscode",
 	}
-	// The agent picks each editor's server itself; these cover editors that do not say
-	// which they are, and the licenses the owner accepted.
+	// The agent picks each editor's server itself; this covers editors that do not say
+	// which they are.
 	if server := ws.Spec.VSCode.Server; server != "" && server != v1alpha1.VSCodeServerVSCodium {
 		args = append(args, "-vscode-server-default="+server)
-	}
-	if len(ws.Spec.VSCode.AcceptLicenses) > 0 {
-		args = append(args, "-accept-server-license-terms="+strings.Join(ws.Spec.VSCode.AcceptLicenses, ","))
 	}
 	if len(ws.Spec.Command) > 0 {
 		args = append(append(append(args, "--"), ws.Spec.Command...), ws.Spec.Args...)

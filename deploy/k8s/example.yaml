@@ -51,12 +51,9 @@ spec:
     retainOnDelete: true          # keep the claim when the Workspace is deleted
 
   vscode:
-    # Every editor gets the server of its own distribution. VSCodium's is free
-    # software; list the others here only after reading their license, or their
-    # editors are refused: vscode (Microsoft's VS Code Server), cursor, antigravity.
-    acceptLicenses: [vscode]
-    # The server for editors that do not say which they are (older versions of the
-    # extension). Anything but vscodium must also be in acceptLicenses.
+    # Every editor gets the server of its own distribution, started with its license
+    # accepted. This is the server for editors that do not say which they are (older
+    # versions of the extension): vscodium (the default), vscode, cursor, antigravity.
     server: vscode
 
   # Ports in the container that the tunnel forwards; the editor can open them.

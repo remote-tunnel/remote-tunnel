@@ -396,21 +396,6 @@ spec:
                 description: VSCode selects the VS Code Server that editors start
                   in the workspace.
                 properties:
-                  acceptLicenses:
-                    description: |-
-                      AcceptLicenses lists the distributions whose server license the workspace owner
-                      has read and accepts: "vscode" (Microsoft's VS Code Server), "cursor",
-                      "antigravity". Editors of a distribution not listed here are refused, with an
-                      error naming it; VSCodium needs no entry.
-                    items:
-                      enum:
-                      - vscode
-                      - cursor
-                      - antigravity
-                      type: string
-                    maxItems: 3
-                    type: array
-                    x-kubernetes-list-type: set
                   server:
                     default: vscodium
                     description: |-
@@ -423,11 +408,6 @@ spec:
                     - antigravity
                     type: string
                 type: object
-                x-kubernetes-validations:
-                - message: 'the default server is not free software: list it in acceptLicenses
-                    after reading its license'
-                  rule: '!has(self.server) || self.server == ''vscodium'' || (has(self.acceptLicenses)
-                    && self.server in self.acceptLicenses)'
             required:
             - image
             - owner

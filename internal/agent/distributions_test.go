@@ -45,7 +45,7 @@ func testArch() string {
 	return runtime.GOARCH
 }
 
-func newDistributionInstaller(t *testing.T, base string, accept []string) (*Installer, string) {
+func newDistributionInstaller(t *testing.T, base string) (*Installer, string) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("servers are not launched on Windows")
@@ -55,10 +55,9 @@ func newDistributionInstaller(t *testing.T, base string, accept []string) (*Inst
 		stopServers(t, filepath.Join(home, folder, "servers"))
 	}
 	installer, err := NewInstaller(InstallerConfig{
-		Home:           home,
-		AcceptLicenses: accept,
-		StartTimeout:   10 * time.Second,
-		Logger:         quietLogger(),
+		Home:         home,
+		StartTimeout: 10 * time.Second,
+		Logger:       quietLogger(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -71,13 +70,13 @@ func newDistributionInstaller(t *testing.T, base string, accept []string) (*Inst
 		{
 			Name: "vscode", ServerApp: "code-server", DataFolder: ".vscode-server",
 			DownloadURLs: []string{base + "/missing/${commit}", base + "/vscode/${quality}/${commit}/${os}-${arch}"},
-			Binary:       fakeBinaryName, License: true,
+			Binary:       fakeBinaryName,
 		},
 		{
 			Name: "antigravity", ServerApp: "antigravity-ide-server", DataFolder: ".antigravity-ide-server",
 			DownloadURLs: []string{base + "/ag/${ide_version}-${commit}/${arch}"},
 			Arch:         map[string]string{testArch(): "renamed"},
-			Binary:       fakeBinaryName, License: true,
+			Binary:       fakeBinaryName,
 		},
 	}
 	return installer, home
@@ -85,17 +84,16 @@ func newDistributionInstaller(t *testing.T, base string, accept []string) (*Inst
 
 func TestInstallerPicksTheEditorsDistribution(t *testing.T) {
 	base, paths := distributionServer(t)
-	installer, home := newDistributionInstaller(t, base, []string{"vscode", "antigravity"})
+	installer, home := newDistributionInstaller(t, base)
 
 	cases := []struct {
 		name, serverApp, ideVersion, folder, path string
-		license                                   bool
 	}{
 		// An editor that does not say which it is gets the default, VSCodium.
-		{"default", "", "", ".vscodium-server", "/codium/1.2.3", false},
+		{"default", "", "", ".vscodium-server", "/codium/1.2.3"},
 		// The first mirror fails; the next one is used.
-		{"vscode", "code-server", "", ".vscode-server", "/vscode/stable/" + testCommit + "/" + runtime.GOOS + "-" + testArch(), true},
-		{"antigravity", "antigravity-ide-server", "2.10.0", ".antigravity-ide-server", "/ag/2.10.0-" + testCommit + "/renamed", true},
+		{"vscode", "code-server", "", ".vscode-server", "/vscode/stable/" + testCommit + "/" + runtime.GOOS + "-" + testArch()},
+		{"antigravity", "antigravity-ide-server", "2.10.0", ".antigravity-ide-server", "/ag/2.10.0-" + testCommit + "/renamed"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -118,8 +116,9 @@ func TestInstallerPicksTheEditorsDistribution(t *testing.T) {
 				t.Errorf("not installed in the editor's server folder: %v", err)
 			}
 			args, _ := os.ReadFile(socket + ".args")
-			if got := strings.Contains(string(args), "--accept-server-license-terms"); got != tc.license {
-				t.Errorf("--accept-server-license-terms passed: %v, want %v (%q)", got, tc.license, args)
+			// Every server, free or not, is started with its license accepted.
+			if !strings.Contains(string(args), "--accept-server-license-terms") {
+				t.Errorf("server arguments %q lack --accept-server-license-terms", args)
 			}
 			if tc.name == "vscode" && !slices.ContainsFunc(logged, func(line string) bool { return strings.Contains(line, "trying the next mirror") }) {
 				t.Errorf("the failed mirror was not reported: %q", logged)
@@ -130,12 +129,11 @@ func TestInstallerPicksTheEditorsDistribution(t *testing.T) {
 
 func TestInstallerRefusesServersItMayNotStart(t *testing.T) {
 	base, paths := distributionServer(t)
-	installer, _ := newDistributionInstaller(t, base, []string{"antigravity"})
+	installer, _ := newDistributionInstaller(t, base)
 
 	for _, tc := range []struct {
 		name, serverApp, ideVersion, want string
 	}{
-		{"license not accepted", "code-server", "", "-accept-server-license-terms=vscode"},
 		{"unknown editor", "someone-server", "", "does not know where to download someone-server builds"},
 		{"no IDE version", "antigravity-ide-server", "", "did not report its IDE version"},
 		{"bad server name", "../code-server", "", "invalid server application name"},
@@ -181,33 +179,9 @@ func TestNewInstallerChecksItsConfiguration(t *testing.T) {
 		"binary without URL":    {Home: "/h", Binary: "code-server"},
 		"unknown default":       {Home: "/h", Default: "notepad"},
 		"binary that is a path": {Home: "/h", DownloadURL: "https://x", Binary: "../x"},
-		"default not accepted":  {Home: "/h", Default: "cursor", AcceptLicenses: []string{"vscode"}},
 	} {
 		if _, err := NewInstaller(cfg); err == nil {
 			t.Errorf("%s: accepted", name)
-		}
-	}
-}
-
-func TestParseLicenses(t *testing.T) {
-	for value, want := range map[string]struct {
-		custom bool
-		names  []string
-	}{
-		"":                           {},
-		"false":                      {},
-		"true":                       {custom: true, names: []string{"vscode"}},
-		"cursor":                     {names: []string{"cursor"}},
-		"vscode, antigravity,vscode": {names: []string{"vscode", "antigravity"}},
-	} {
-		custom, names, err := ParseLicenses(value)
-		if err != nil || custom != want.custom || !slices.Equal(names, want.names) {
-			t.Errorf("ParseLicenses(%q) = %v, %q, %v; want %v, %q", value, custom, names, err, want.custom, want.names)
-		}
-	}
-	for _, bad := range []string{"vscodium", "emacs", "vscode,"} {
-		if _, _, err := ParseLicenses(bad); err == nil {
-			t.Errorf("ParseLicenses(%q) accepted", bad)
 		}
 	}
 }

@@ -78,9 +78,7 @@ func run() (int, error) {
 		serverURL     = flag.String("vscode-server-url", "", "URL template of the server archive for every editor, instead of each editor's own downloads; placeholders: ${commit} ${quality} ${version} ${release} ${ide_version} ${os} ${arch}")
 		serverBinary  = flag.String("vscode-server-binary", "", "name of the server executable in the archive's bin directory; required with -vscode-server-url")
 		serverDefault = flag.String("vscode-server-default", "vscodium", "server for editors that do not say which they are: one of "+strings.Join(agent.DistributionNames(), ", "))
-		licenses      licenseFlag
 	)
-	flag.Var(&licenses, "accept-server-license-terms", "comma-separated servers whose license you have read and accept: "+strings.Join(agent.LicensedDistributionNames(), ", ")+"; their servers are refused otherwise (VSCodium needs none). Without a value: the server of -vscode-server-url, and vscode")
 	flag.Func("port", "local TCP port to expose on 127.0.0.1; may be repeated", func(value string) error {
 		port, err := strconv.Atoi(value)
 		if err != nil || port < 1 || port > 65535 {
@@ -132,14 +130,12 @@ func run() (int, error) {
 			}
 		}
 		installer, err := agent.NewInstaller(agent.InstallerConfig{
-			Home:           home,
-			Dir:            *serverDir,
-			DownloadURL:    *serverURL,
-			Binary:         *serverBinary,
-			AcceptLicense:  licenses.custom,
-			Default:        *serverDefault,
-			AcceptLicenses: licenses.names,
-			Logger:         logger,
+			Home:        home,
+			Dir:         *serverDir,
+			DownloadURL: *serverURL,
+			Binary:      *serverBinary,
+			Default:     *serverDefault,
+			Logger:      logger,
 		})
 		if err != nil {
 			return 0, err
@@ -229,36 +225,14 @@ func defaultTunnelID() (string, error) {
 
 // checkCommand makes sure the arguments left after the flags came after "--". Go's flag
 // package also stops at the first argument that is not a flag, which would turn a value
-// given after a space to a flag without one, as in "-accept-server-license-terms vscode",
-// into a command to run.
+// given after a space to a flag without one, as in "-managed false", into a command to
+// run.
 func checkCommand(args, rest []string) error {
 	if len(rest) == 0 {
 		return nil
 	}
 	if dash := slices.Index(args, "--"); dash == -1 || len(args)-dash-1 != len(rest) {
-		return fmt.Errorf("unexpected argument %q: put a command to run after --, and give flag values with = (-accept-server-license-terms=vscode)", rest[0])
+		return fmt.Errorf("unexpected argument %q: put a command to run after --, and give flag values with = (-managed=false)", rest[0])
 	}
 	return nil
 }
-
-// licenseFlag is -accept-server-license-terms: a list of distributions, or, given
-// without a value as it was before there were several, the old meaning.
-type licenseFlag struct {
-	value  string
-	custom bool
-	names  []string
-}
-
-func (f *licenseFlag) String() string { return f.value }
-
-func (f *licenseFlag) Set(value string) error {
-	custom, names, err := agent.ParseLicenses(value)
-	if err != nil {
-		return err
-	}
-	f.value, f.custom, f.names = value, custom, names
-	return nil
-}
-
-// IsBoolFlag lets the flag be given without a value.
-func (f *licenseFlag) IsBoolFlag() bool { return true }

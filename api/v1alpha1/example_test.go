@@ -36,15 +36,4 @@ func TestExampleWorkspace(t *testing.T) {
 	if ws.Name == "" || ws.Spec.Owner == "" || ws.Spec.Image == "" {
 		t.Errorf("name, owner and image are required: %q, %q, %q", ws.Name, ws.Spec.Owner, ws.Spec.Image)
 	}
-	// The CRD's CEL rule: a default server other than VSCodium must have its license
-	// accepted.
-	if s := ws.Spec.VSCode.Server; s != "" && s != VSCodeServerVSCodium {
-		accepted := false
-		for _, l := range ws.Spec.VSCode.AcceptLicenses {
-			accepted = accepted || l == s
-		}
-		if !accepted {
-			t.Errorf("vscode.server %q is not in acceptLicenses %v", s, ws.Spec.VSCode.AcceptLicenses)
-		}
-	}
 }
