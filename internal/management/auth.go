@@ -20,14 +20,41 @@ type Authenticator interface {
 	Authenticate(r *http.Request) (user string, err error)
 }
 
+// Authenticators tries each authenticator in turn and returns the first user found.
+// Credentials that none of them accepts yield ErrInvalidCredentials; any other error
+// stops the search and is returned.
+type Authenticators []Authenticator
+
+func (chain Authenticators) Authenticate(r *http.Request) (string, error) {
+	for _, authenticator := range chain {
+		user, err := authenticator.Authenticate(r)
+		if err == nil {
+			return user, nil
+		}
+		if !errors.Is(err, ErrInvalidCredentials) {
+			return "", err
+		}
+	}
+	return "", ErrInvalidCredentials
+}
+
+// BearerToken returns the token of an "Authorization: Bearer <token>" header.
+func BearerToken(r *http.Request) (string, bool) {
+	scheme, presented, found := strings.Cut(r.Header.Get("Authorization"), " ")
+	presented = strings.TrimSpace(presented)
+	if !found || !strings.EqualFold(scheme, "bearer") || presented == "" {
+		return "", false
+	}
+	return presented, true
+}
+
 // StaticTokens authenticates "Authorization: Bearer <token>" requests against a fixed
 // map of token to user name.
 type StaticTokens map[string]string
 
 func (s StaticTokens) Authenticate(r *http.Request) (string, error) {
-	scheme, presented, found := strings.Cut(r.Header.Get("Authorization"), " ")
-	presented = strings.TrimSpace(presented)
-	if !found || !strings.EqualFold(scheme, "bearer") || presented == "" {
+	presented, ok := BearerToken(r)
+	if !ok {
 		return "", ErrInvalidCredentials
 	}
 	// Compare against every entry in constant time so the response time does not

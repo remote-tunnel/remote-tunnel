@@ -70,6 +70,38 @@ connects. By default it fetches VSCodium's server builds; for Microsoft's VS Cod
 pass `-vscode-server-url`, `-vscode-server-binary code-server` and, only after reading and
 accepting its license, `-accept-server-license-terms`. See `tunnel-agent -h`.
 
+## Running in Kubernetes
+
+In a cluster the server can keep its tunnels in `Tunnel` resources
+(`remote-tunnel.github.io/v1alpha1`) instead of memory, so they survive restarts and can
+be managed with `kubectl`:
+
+```yaml
+apiVersion: remote-tunnel.github.io/v1alpha1
+kind: Tunnel
+metadata:
+  name: my-box            # the tunnel id
+spec:
+  owner: alice
+  host:
+    serviceAccount: my-box-agent
+```
+
+- `-store kubernetes` keeps tunnels in the server pod's namespace (or `-namespace`).
+  The server needs the role in [`config/rbac/role.yaml`](config/rbac/role.yaml) there;
+  the CRD is in [`config/crd/bases`](config/crd/bases).
+- `-token-review-audience remote-tunnel` also accepts Kubernetes tokens issued for that
+  audience, checked with the TokenReview API (bind the server to `system:auth-delegator`).
+  An agent in a pod then needs no user token: it runs with `-managed` and
+  `-token-file` pointing at a projected ServiceAccount token for that audience, and may
+  serve the Tunnel whose `spec.host.serviceAccount` names its ServiceAccount, but not
+  change or delete it, nor its ports.
+- A managed agent reads the tunnel's ports when it connects; after changing
+  `spec.ports`, restart the agent (or its pod) to expose the new set.
+
+The API types live in `api/v1alpha1`. After changing them or their kubebuilder markers,
+regenerate the DeepCopy code and the manifests with `make generate manifests`.
+
 ## Trying it on a local Kubernetes cluster
 
 [`scripts/k8s-dev.sh`](scripts/k8s-dev.sh) deploys the server and a development pod with

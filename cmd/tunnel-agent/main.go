@@ -43,7 +43,8 @@ func run() error {
 		tunnelServer = flag.String("server", "", "base URL of the tunnel server, e.g. https://tunnel.example.com (required)")
 		tunnelID     = flag.String("tunnel", "", "tunnel id; defaults to a name derived from the host name")
 		name         = flag.String("name", "", "display name of the tunnel")
-		tokenFile    = flag.String("token-file", "", "file with the user token; defaults to the "+tokenEnv+" environment variable")
+		tokenFile    = flag.String("token-file", "", "file with the bearer token, read again before every request so a rotated token is picked up (e.g. a projected ServiceAccount token); defaults to the "+tokenEnv+" environment variable")
+		managed      = flag.Bool("managed", false, "the tunnel is defined elsewhere, e.g. by a Tunnel resource: do not create or change it, and expose the ports it lists")
 		debug        = flag.Bool("debug", false, "enable debug logging")
 
 		vscode        = flag.Bool("vscode", false, "serve the VS Code CLI control protocol so editors can have VS Code Servers started on this host")
@@ -68,7 +69,7 @@ func run() error {
 
 	// The token never goes on the command line, where other users of the machine could
 	// read it from the process list.
-	userToken, err := loadToken(*tokenFile)
+	userToken, err := tokenFromEnvironment(*tokenFile)
 	if err != nil {
 		return err
 	}
@@ -110,6 +111,8 @@ func run() error {
 	host, err := agent.New(agent.Config{
 		ServerURL: *tunnelServer,
 		UserToken: userToken,
+		TokenFile: *tokenFile,
+		Managed:   *managed,
 		TunnelID:  *tunnelID,
 		Name:      *name,
 		Ports:     ports,
@@ -125,22 +128,19 @@ func run() error {
 	return host.Run(ctx)
 }
 
-func loadToken(path string) (string, error) {
-	if path == "" {
-		if token := strings.TrimSpace(os.Getenv(tokenEnv)); token != "" {
-			return token, nil
+// tokenFromEnvironment returns the token from the environment when no token file is
+// given. A token file is left to the agent, which reads it before every request.
+func tokenFromEnvironment(tokenFile string) (string, error) {
+	if tokenFile != "" {
+		if _, err := os.Stat(tokenFile); err != nil {
+			return "", fmt.Errorf("the token file: %w", err)
 		}
-		return "", errors.New("no user token: pass -token-file or set " + tokenEnv)
+		return "", nil
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return "", fmt.Errorf("reading the token file: %w", err)
+	if token := strings.TrimSpace(os.Getenv(tokenEnv)); token != "" {
+		return token, nil
 	}
-	token := strings.TrimSpace(string(data))
-	if token == "" {
-		return "", fmt.Errorf("token file %s is empty", path)
-	}
-	return token, nil
+	return "", errors.New("no token: pass -token-file or set " + tokenEnv)
 }
 
 var notIDChar = regexp.MustCompile(`[^a-z0-9]+`)

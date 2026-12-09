@@ -122,6 +122,12 @@ func (s *Server) Handler() http.Handler {
 	return s.handler
 }
 
+// DisconnectHost drops the host of a tunnel, and with it the tunnel's clients. Call it
+// when a tunnel is deleted behind the management API's back, for example with kubectl.
+func (s *Server) DisconnectHost(tunnelID string) {
+	s.relay.DisconnectHost(tunnelID)
+}
+
 // Close disconnects every host and client. http.Server.Shutdown does not do this: it
 // leaves hijacked WebSocket connections alone.
 func (s *Server) Close() {

@@ -411,10 +411,10 @@ func TestMemoryStoreDoesNotShareState(t *testing.T) {
 	store := NewMemoryStore()
 	original := Tunnel{ID: "t1", Instance: "i1", Owner: "alice", Labels: []string{"a"}, Ports: map[int]Port{80: {Number: 80, Labels: []string{"p"}}},
 		Endpoints: map[string]Endpoint{"e": {ID: "e", HostPublicKeys: []string{"k"}}}}
-	if err := store.Create(ctx, original); err != nil {
+	if _, err := store.Create(ctx, original); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Create(ctx, original); !errors.Is(err, ErrExists) {
+	if _, err := store.Create(ctx, original); !errors.Is(err, ErrExists) {
 		t.Fatalf("creating twice returned %v", err)
 	}
 
@@ -455,8 +455,8 @@ func TestMemoryStoreDoesNotShareState(t *testing.T) {
 		t.Errorf("updating a missing tunnel returned %v", err)
 	}
 
-	_ = store.Create(ctx, Tunnel{ID: "a0", Owner: "alice"})
-	_ = store.Create(ctx, Tunnel{ID: "b0", Owner: "bob"})
+	_, _ = store.Create(ctx, Tunnel{ID: "a0", Owner: "alice"})
+	_, _ = store.Create(ctx, Tunnel{ID: "b0", Owner: "bob"})
 	owned, _ := store.ListByOwner(ctx, "alice")
 	if len(owned) != 2 || owned[0].ID != "a0" || owned[1].ID != "t1" {
 		t.Errorf("alice's tunnels = %+v", owned)
@@ -545,7 +545,7 @@ func TestNewValidatesConfig(t *testing.T) {
 func TestRelayURLFromRequest(t *testing.T) {
 	signer, _ := token.NewSigner(bytes.Repeat([]byte{3}, token.MinKeySize), "test")
 	store := NewMemoryStore()
-	if err := store.Create(context.Background(), Tunnel{ID: "tunnel-one", Owner: "alice",
+	if _, err := store.Create(context.Background(), Tunnel{ID: "tunnel-one", Owner: "alice",
 		Endpoints: map[string]Endpoint{"e": {ID: "e", HostID: "h", ConnectionMode: ConnectionModeTunnelRelay}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -592,5 +592,64 @@ func TestRelayURLFromRequest(t *testing.T) {
 		if got := clientURI(fromRequest, in[0], in[1]); got != want+relay.ClientPathPrefix+"tunnel-one" {
 			t.Errorf("host %q, proto %q: relay URL = %q, want %s", in[0], in[1], got, want)
 		}
+	}
+}
+
+// A tunnel's host identity, such as an agent's ServiceAccount, may serve the tunnel
+// but not change it, delete it or obtain other kinds of tokens.
+func TestHostIdentity(t *testing.T) {
+	f := newFixture(t)
+	f.createTunnel("tunnel-one")
+	f.createTunnel("tunnel-two")
+	const agentIdentity = "system:serviceaccount:dev:agent"
+	if _, err := f.store.Update(context.Background(), "tunnel-one", func(*Tunnel) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	// The store owns the host identity; set it as a Kubernetes store would.
+	f.store.mu.Lock()
+	tunnel := f.store.tunnels["tunnel-one"]
+	tunnel.HostIdentity = agentIdentity
+	f.store.tunnels["tunnel-one"] = tunnel
+	f.store.mu.Unlock()
+
+	api, err := New(Config{
+		Authenticator: StaticTokens{"agent-sa-token-123": agentIdentity},
+		Store:         f.store,
+		Signer:        f.signer,
+		RelayURL:      "wss://relay.test",
+		Logger:        slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(api.Handler())
+	defer server.Close()
+	f.server = server
+	agent := "Bearer agent-sa-token-123"
+	base := "/tunnels/tunnel-one"
+
+	got := f.expect(http.StatusOK, http.MethodGet, base+query+"&tokenScopes=host&includePorts=true", agent, nil, nil)
+	hostToken, _ := got["accessTokens"].(map[string]any)["host"].(string)
+	if claims, err := f.signer.Verify(hostToken); err != nil || !claims.HasScope(token.ScopeHost) || claims.TunnelID != "tunnel-one" {
+		t.Fatalf("host token: %+v, %v", claims, err)
+	}
+	f.expect(http.StatusOK, http.MethodPut, base+"/endpoints/h1-relay"+query, agent, nil,
+		map[string]any{"hostId": "h1", "connectionMode": "TunnelRelay"})
+	f.expect(http.StatusNoContent, http.MethodDelete, base+"/endpoints/h1-relay"+query, agent, nil, nil)
+
+	// The tunnel's ports are declared by its definition: neither the host identity nor
+	// a host token issued to it may change them.
+	for _, auth := range []string{agent, "tunnel " + hostToken} {
+		f.expect(http.StatusForbidden, http.MethodPut, base+"/ports/2222"+query, auth, nil, map[string]any{"portNumber": 2222})
+		f.expect(http.StatusForbidden, http.MethodDelete, base+"/ports/8080"+query, auth, nil, nil)
+	}
+
+	f.expect(http.StatusForbidden, http.MethodGet, base+query+"&tokenScopes=connect", agent, nil, nil)
+	f.expect(http.StatusForbidden, http.MethodGet, base+query+"&tokenScopes=manage", agent, nil, nil)
+	f.expect(http.StatusNotFound, http.MethodPut, base+query, agent, nil, map[string]any{"name": "taken over"})
+	f.expect(http.StatusNotFound, http.MethodDelete, base+query, agent, nil, nil)
+	f.expect(http.StatusNotFound, http.MethodGet, "/tunnels/tunnel-two"+query, agent, nil, nil)
+	if tunnels := f.expect(http.StatusOK, http.MethodGet, "/tunnels"+query, agent, nil, nil)["value"].([]any)[0].(map[string]any)["value"].([]any); len(tunnels) != 0 {
+		t.Errorf("a host identity must not list tunnels it does not own: %v", tunnels)
 	}
 }

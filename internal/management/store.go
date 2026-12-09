@@ -20,14 +20,19 @@ type Tunnel struct {
 	ID string
 	// Instance is a random id fixed at creation. Tunnel access tokens carry it, so a
 	// token stops working when its tunnel is deleted, even if the id is reused.
-	Instance    string
-	Owner       string
-	Name        string
-	Description string
-	Labels      []string
-	Created     time.Time
-	Ports       map[int]Port
-	Endpoints   map[string]Endpoint
+	Instance string
+	Owner    string
+	// HostIdentity, if set, is a user other than the owner that may serve the tunnel:
+	// read it, obtain host tokens and register endpoints, but not change or delete it.
+	// Stores fill it from their own data, such as a Tunnel resource's spec.host; the
+	// management API never sets it.
+	HostIdentity string
+	Name         string
+	Description  string
+	Labels       []string
+	Created      time.Time
+	Ports        map[int]Port
+	Endpoints    map[string]Endpoint
 }
 
 // Port is a port a tunnel forwards.
@@ -65,8 +70,9 @@ func (t Tunnel) clone() Tunnel {
 // Store persists tunnels. Implementations must be safe for concurrent use and must not
 // share mutable state with the values they accept or return.
 type Store interface {
-	// Create stores a new tunnel and returns ErrExists if the id is taken.
-	Create(ctx context.Context, tunnel Tunnel) error
+	// Create stores a new tunnel and returns it as stored, or ErrExists if the id is
+	// taken. A store may assign the instance and creation time itself.
+	Create(ctx context.Context, tunnel Tunnel) (Tunnel, error)
 	// Get returns ErrNotFound if there is no such tunnel.
 	Get(ctx context.Context, id string) (Tunnel, error)
 	// Update applies change to the stored tunnel atomically and returns the result.
@@ -89,14 +95,14 @@ func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{tunnels: make(map[string]Tunnel)}
 }
 
-func (s *MemoryStore) Create(_ context.Context, tunnel Tunnel) error {
+func (s *MemoryStore) Create(_ context.Context, tunnel Tunnel) (Tunnel, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, exists := s.tunnels[tunnel.ID]; exists {
-		return ErrExists
+		return Tunnel{}, ErrExists
 	}
 	s.tunnels[tunnel.ID] = tunnel.clone()
-	return nil
+	return tunnel.clone(), nil
 }
 
 func (s *MemoryStore) Get(_ context.Context, id string) (Tunnel, error) {
@@ -121,7 +127,7 @@ func (s *MemoryStore) Update(_ context.Context, id string, change func(*Tunnel) 
 	if err := change(&updated); err != nil {
 		return Tunnel{}, err
 	}
-	updated.ID, updated.Instance = id, stored.Instance
+	updated.ID, updated.Instance, updated.HostIdentity = id, stored.Instance, stored.HostIdentity
 	s.tunnels[id] = updated.clone()
 	return updated, nil
 }

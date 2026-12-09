@@ -12,6 +12,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"testing"
@@ -48,11 +50,19 @@ func quietLogger() *slog.Logger {
 // startServer runs the real tunnel server on a loopback port and returns its base URL.
 func startServer(t *testing.T) string {
 	t.Helper()
+	return startServerWith(t, nil, management.StaticTokens{testUserToken: "tester", otherToken: "other"})
+}
+
+// startServerWith runs the real tunnel server with the given store (nil for a fresh
+// one) and authenticator.
+func startServerWith(t *testing.T, store management.Store, authenticator management.Authenticator) string {
+	t.Helper()
 	httpServer := httptest.NewUnstartedServer(nil)
 	baseURL := "http://localhost:" + strconv.Itoa(httpServer.Listener.Addr().(*net.TCPAddr).Port)
 	tunnelServer, err := server.New(server.Config{
 		PublicURL:     baseURL,
-		Authenticator: management.StaticTokens{testUserToken: "tester", otherToken: "other"},
+		Authenticator: authenticator,
+		Store:         store,
 		SigningKey:    bytes.Repeat([]byte{9}, token.MinKeySize),
 		PingInterval:  -1,
 		Logger:        quietLogger(),
@@ -561,19 +571,105 @@ func TestRunRetriesWhileTheServerIsDown(t *testing.T) {
 	}
 }
 
+// A managed tunnel is defined elsewhere, here directly in the store as a Tunnel
+// resource would define it, and served by an agent that authenticates as the tunnel's
+// host identity, the way an agent in a pod uses its ServiceAccount token.
+func TestManagedTunnel(t *testing.T) {
+	const agentIdentity = "system:serviceaccount:dev:agent"
+	store := management.NewMemoryStore()
+	baseURL := startServerWith(t, store, management.StaticTokens{
+		testUserToken:          "tester",
+		"agent-sa-token-12345": agentIdentity,
+	})
+	echoPort, hiddenPort := startEcho(t), startEcho(t)
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("agent-sa-token-12345\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	host, err := New(Config{
+		ServerURL:    baseURL,
+		TokenFile:    tokenFile,
+		TunnelID:     testTunnelID,
+		Managed:      true,
+		PingInterval: -1,
+		ReconnectMin: 10 * time.Millisecond,
+		ReconnectMax: 40 * time.Millisecond,
+		Logger:       quietLogger(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	result := make(chan error, 1)
+	go func() { result <- host.Run(ctx) }()
+
+	// The tunnel does not exist yet. The agent waits for it instead of giving up.
+	time.Sleep(150 * time.Millisecond)
+	select {
+	case err := <-result:
+		t.Fatalf("Run returned before the tunnel existed: %v", err)
+	default:
+	}
+
+	if _, err := store.Create(context.Background(), management.Tunnel{
+		ID:           testTunnelID,
+		Instance:     "instance-1",
+		Owner:        "tester",
+		HostIdentity: agentIdentity,
+		Ports:        map[int]management.Port{echoPort: {Number: echoPort}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := host.WaitOnline(testContext(t)); err != nil {
+		t.Fatalf("the host did not come online once the tunnel existed: %v", err)
+	}
+	// The agent did not change the tunnel it serves.
+	stored, _ := store.Get(context.Background(), testTunnelID)
+	if stored.Owner != "tester" || len(stored.Ports) != 1 || len(stored.Endpoints) != 1 {
+		t.Errorf("tunnel after the agent connected: %+v", stored)
+	}
+
+	client, err := connectClient(t, baseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case port := <-client.announced:
+		if port != echoPort {
+			t.Errorf("announced port %d, want the tunnel's port %d", port, echoPort)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the tunnel's port was not announced")
+	}
+	channel, err := client.open("forwarded-tcpip", echoPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := echoRoundTrip(channel, []byte("managed")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.open("forwarded-tcpip", hiddenPort); rejection(err) != ssh.Prohibited {
+		t.Errorf("a port not listed in the tunnel: %v, want a prohibited rejection", err)
+	}
+}
+
 func TestNewValidatesConfig(t *testing.T) {
 	valid := Config{ServerURL: "https://tunnel.example.com", UserToken: "token", TunnelID: "my-tunnel", Ports: []int{8080}}
 	if _, err := New(valid); err != nil {
 		t.Fatalf("a valid config was refused: %v", err)
 	}
 	for name, change := range map[string]func(*Config){
-		"no server url":     func(c *Config) { c.ServerURL = "" },
-		"websocket url":     func(c *Config) { c.ServerURL = "wss://tunnel.example.com" },
-		"no token":          func(c *Config) { c.UserToken = "" },
-		"no tunnel id":      func(c *Config) { c.TunnelID = "" },
-		"uppercase id":      func(c *Config) { c.TunnelID = "My-Tunnel" },
-		"port zero":         func(c *Config) { c.Ports = []int{0} },
-		"port out of range": func(c *Config) { c.Ports = []int{70000} },
+		"no server url":      func(c *Config) { c.ServerURL = "" },
+		"websocket url":      func(c *Config) { c.ServerURL = "wss://tunnel.example.com" },
+		"no token":           func(c *Config) { c.UserToken = "" },
+		"no tunnel id":       func(c *Config) { c.TunnelID = "" },
+		"uppercase id":       func(c *Config) { c.TunnelID = "My-Tunnel" },
+		"port zero":          func(c *Config) { c.Ports = []int{0} },
+		"port out of range":  func(c *Config) { c.Ports = []int{70000} },
+		"token and file":     func(c *Config) { c.TokenFile = "/run/token" },
+		"managed with ports": func(c *Config) { c.Managed = true },
 	} {
 		cfg := valid
 		change(&cfg)
