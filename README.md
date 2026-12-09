@@ -24,10 +24,52 @@ extension.
 
 ## How it works
 
-```text
-editor + extension ──HTTPS/WSS──▶ tunnel-server ◀──HTTPS/WSS── tunnel-agent ──▶ VS Code Server
-                                 (management API                (bare metal, VM
-                                  + relay)                        or pod)
+```mermaid
+flowchart LR
+  subgraph editor["VSCodium, VS Code, Cursor, Antigravity IDE"]
+    ext["vscode-extension"]
+  end
+  subgraph server["tunnel-server"]
+    api["Management API /tunnels<br/>tunnels in memory or<br/>in Tunnel resources"]
+    relay["Relay<br/>/api/v1/Client/Connect<br/>/api/v1/Host/Connect"]
+  end
+  subgraph host["Bare metal, VM or pod"]
+    agent["tunnel-agent -vscode"]
+    vss["VS Code Server<br/>~/.vscode-server/servers, ..."]
+    ports["Local ports<br/>127.0.0.1"]
+  end
+  ext -- "HTTPS: find tunnel,<br/>get connect token" --> api
+  ext -- "WSS: relay client" --> relay
+  api -- "HTTPS: register or read tunnel<br/>(dialed by the agent)" --- agent
+  relay -- "WSS: relay host<br/>(dialed by the agent)" --- agent
+  agent -- "downloads, starts" --> vss
+  agent -- forwards --> ports
+```
+
+Inside the relay connections the extension and the agent speak SSH end to end; the
+extension asks the agent, over the VS Code CLI control protocol on tunnel port 31545, to
+start the server matching the editor.
+
+Opening a remote window:
+
+```mermaid
+sequenceDiagram
+  participant E as Editor + extension
+  participant S as tunnel-server
+  participant A as tunnel-agent
+  participant V as VS Code Server
+  A->>S: register or read the tunnel, connect to the relay as its host
+  E->>S: look the tunnel up, get a connect token
+  E->>S: connect to the relay as a client
+  S->>A: new client-ssh-session-stream channel
+  E->>A: end-to-end SSH, open forwarded port 31545
+  E->>A: control protocol "serve" (commit, quality, vst_server_app)
+  A->>V: download if missing, start
+  A-->>E: serverlog: download progress
+  loop every server connection of the window
+    E->>A: servermsg / serverclose
+    A->>V: bytes of the connection
+  end
 ```
 
 - Both ends only make outbound connections, so the agent works behind NAT and inside a
@@ -129,6 +171,24 @@ the tunnel id, so its owner sees it in the editor and connects with a click.
 server's public URL (`-public-url`, the chart's `server.publicURL`) the URI names that
 server too (`vstunnel+<name>.<hex>`), so it opens in an editor that has a token for that
 server without choosing it first. It never contains a token.
+
+```mermaid
+flowchart LR
+  ws["Workspace alice-dev"]
+  op["tunnel-operator"]
+  sa["ServiceAccount"]
+  tun["Tunnel alice-dev<br/>spec.host: the ServiceAccount"]
+  pvc["PersistentVolumeClaim<br/>/workspace, with spec.storage"]
+  pod["Pod: your image<br/>init container installs tunnel-agent,<br/>which runs -managed -vscode"]
+  srv["tunnel-server<br/>-store kubernetes"]
+  op -- "watches, sets status.uri and phase" --> ws
+  op -- creates --> sa
+  op -- creates --> tun
+  op -- creates --> pvc
+  op -- creates --> pod
+  pod -- "projected ServiceAccount token, checked with TokenReview" --> srv
+  srv -- "reads, sets HostConnected" --> tun
+```
 
 ```yaml
 apiVersion: remote-tunnel.github.io/v1alpha1
