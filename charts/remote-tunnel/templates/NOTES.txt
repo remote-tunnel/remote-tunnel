@@ -1,24 +1,15 @@
 The tunnel server runs in namespace {{ .Release.Namespace }}. Editors use
   {{ .Values.server.publicURL }}
-{{- if .Values.server.ingress.enabled }}
+{{- if eq .Values.server.expose "Ingress" }}
 
 Through the Ingress: {{ if .Values.server.ingress.tls }}https{{ else }}http{{ end }}://{{ .Values.server.ingress.host }}
-{{- end }}
-{{- if or (eq .Values.server.service.type "NodePort") (eq .Values.server.service.type "LoadBalancer") }}
+{{- else }}
 
-On a node port: http://<node address>:<node port>, where the node port is
+On a node port: http://<node address>:{{ .Values.server.service.nodePort | default "<node port>" }}
+{{- if not .Values.server.service.nodePort }}, where the node port is
   kubectl -n {{ .Release.Namespace }} get service {{ include "remote-tunnel.server.name" . }} -o jsonpath='{.spec.ports[0].nodePort}'
-{{- if eq .Values.server.service.type "LoadBalancer" }}
-or through the load balancer's address:
-  kubectl -n {{ .Release.Namespace }} get service {{ include "remote-tunnel.server.name" . }} -o jsonpath='{.status.loadBalancer.ingress[0]}'
 {{- end }}
 This is plain HTTP: access tokens travel unencrypted.
-{{- end }}
-{{- if and (not .Values.server.ingress.enabled) (eq .Values.server.service.type "ClusterIP") }}
-
-The server is only reachable in the cluster. To reach it from here:
-  kubectl -n {{ .Release.Namespace }} port-forward service/{{ include "remote-tunnel.server.name" . }} 8080:{{ .Values.server.service.port }}
-or enable server.ingress, or set server.service.type to NodePort.
 {{- end }}
 
 In the editor (with the remote-tunnel extension) set "vstunnel.serverUrl" to that URL

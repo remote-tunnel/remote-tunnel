@@ -1,7 +1,4 @@
-{{- if .Values.server.ingress.enabled }}
-{{- if not .Values.server.ingress.host }}
-{{- fail "server.ingress.host is required with server.ingress.enabled" }}
-{{- end }}
+{{- if eq .Values.server.expose "Ingress" }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:

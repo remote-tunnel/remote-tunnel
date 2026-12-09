@@ -1,8 +1,8 @@
-# Editors reach the server on a node port, without an ingress controller.
+# Editors reach the server on a node port (the default exposure), without an ingress
+# controller.
 server:
   publicURL: http://192.0.2.10:30080
   service:
-    type: NodePort
     nodePort: 30080
     externalTrafficPolicy: Local
   auth:

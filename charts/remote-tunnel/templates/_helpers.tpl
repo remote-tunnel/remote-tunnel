@@ -93,6 +93,15 @@ Image of a binary; pass a dict with "ctx", "binary" (tunnel-server, ...) and "im
 {{- if not .Values.server.publicURL -}}
 {{- fail "server.publicURL is required: the base URL under which editors and agents reach the server" -}}
 {{- end -}}
+{{- if or (hasKey .Values.server.service "type") (hasKey .Values.server.ingress "enabled") -}}
+{{- fail "server.service.type and server.ingress.enabled were replaced by server.expose: NodePort (the default) or Ingress" -}}
+{{- end -}}
+{{- if not (has .Values.server.expose (list "NodePort" "Ingress")) -}}
+{{- fail "server.expose must be NodePort or Ingress" -}}
+{{- end -}}
+{{- if and (eq .Values.server.expose "Ingress") (not .Values.server.ingress.host) -}}
+{{- fail "server.ingress.host is required with server.expose Ingress" -}}
+{{- end -}}
 {{- if and (not (include "remote-tunnel.hasUsers" .)) (not .Values.server.auth.tokenReview.enabled) -}}
 {{- fail "no one could sign in: set server.auth.users or server.auth.existingSecret, or enable server.auth.tokenReview" -}}
 {{- end -}}

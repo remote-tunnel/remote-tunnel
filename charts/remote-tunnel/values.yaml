@@ -63,31 +63,33 @@ server:
   signingKey:
     existingSecret: ""
 
-  # Editors outside the cluster reach the server in one of two ways, or both:
-  #  - an Ingress (server.ingress), which can terminate TLS under a host name;
-  #  - the Service itself, as type NodePort (or LoadBalancer), on a port of every
-  #    node. Plain HTTP unless something in front adds TLS: the access tokens then
-  #    travel unencrypted, so keep it to trusted networks.
+  # How editors outside the cluster reach the server, one of:
+  #  - NodePort: the Service is of type NodePort and answers on server.service.nodePort
+  #    of every node. Plain HTTP unless something in front adds TLS: the access tokens
+  #    then travel unencrypted, so keep it to trusted networks.
+  #  - Ingress: an Ingress (server.ingress) routes a host name to a ClusterIP Service
+  #    and can terminate TLS.
+  # Workspace agents always use the in-cluster Service.
+  expose: NodePort
+
   service:
-    # ClusterIP when only an Ingress is used; NodePort or LoadBalancer otherwise.
-    type: ClusterIP
     port: 8080
-    # Node port with type NodePort or LoadBalancer, in the cluster's node port range
-    # (30000-32767 by default); Kubernetes picks one when empty.
-    nodePort: null
-    # Local keeps the client address and only answers on nodes running the server;
-    # Cluster (the default) answers on every node.
+    # Node port with expose NodePort, in the cluster's node port range (30000-32767 by
+    # default). A fixed port lets server.publicURL be known before the install; set it
+    # to null to have Kubernetes pick a free one.
+    nodePort: 30080
+    # With expose NodePort: Local keeps the client address and only answers on nodes
+    # running the server; Cluster (the default) answers on every node.
     externalTrafficPolicy: ""
     annotations: {}
 
-  # The relay uses WebSockets that stay open for as long as an editor is connected, so
-  # the ingress controller must pass WebSocket upgrades through. The relay pings every
-  # 30 seconds, so a controller that closes connections idle for longer than that,
-  # as most do by default, leaves them alone; one with a shorter idle timeout, or a
-  # cap on a connection's total lifetime, needs it raised. Tested with Traefik v3.8's
-  # defaults.
+  # Used with expose Ingress. The relay uses WebSockets that stay open for as long as
+  # an editor is connected, so the ingress controller must pass WebSocket upgrades
+  # through. The relay pings every 30 seconds, so a controller that closes connections
+  # idle for longer than that, as most do by default, leaves them alone; one with a
+  # shorter idle timeout, or a cap on a connection's total lifetime, needs it raised.
+  # Tested with Traefik v3.8's defaults.
   ingress:
-    enabled: false
     className: ""
     annotations: {}
     host: ""
