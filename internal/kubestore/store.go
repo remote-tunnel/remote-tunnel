@@ -99,7 +99,10 @@ func (s *Store) Update(ctx context.Context, id string, change func(*management.T
 				return err
 			}
 		}
-		if status := statusFrom(tunnel); !equality.Semantic.DeepEqual(obj.Status, status) {
+		status := statusFrom(tunnel)
+		// Conditions are not part of the management API's model; keep them.
+		status.Conditions = obj.Status.Conditions
+		if !equality.Semantic.DeepEqual(obj.Status, status) {
 			obj.Status = status
 			if err := s.client.Status().Update(ctx, obj); err != nil {
 				return err

@@ -84,29 +84,29 @@ func NewRelayAuthorizer(signer *token.Signer, store Store) relay.Authorizer {
 	return relayAuthorizer{signer: signer, store: store}
 }
 
-func (a relayAuthorizer) Authorize(r *http.Request, tunnelID string, scope relay.Scope) error {
+func (a relayAuthorizer) Authorize(r *http.Request, tunnelID string, scope relay.Scope) (string, error) {
 	presented, ok := relay.AccessToken(r)
 	if !ok {
-		return relay.ErrUnauthorized
+		return "", relay.ErrUnauthorized
 	}
 	claims, err := a.signer.Verify(presented)
 	if err != nil {
-		return relay.ErrUnauthorized
+		return "", relay.ErrUnauthorized
 	}
 	if claims.TunnelID != tunnelID || !claims.HasScope(string(scope)) {
-		return relay.ErrForbidden
+		return "", relay.ErrForbidden
 	}
 	// A token outlives a deleted tunnel, so check that the tunnel it was issued for is
 	// still there, and not a new tunnel that reuses the id.
 	tunnel, err := a.store.Get(r.Context(), tunnelID)
 	if errors.Is(err, ErrNotFound) {
-		return relay.ErrNotFound
+		return "", relay.ErrNotFound
 	}
 	if err != nil {
-		return fmt.Errorf("looking up tunnel %s: %w", tunnelID, err)
+		return "", fmt.Errorf("looking up tunnel %s: %w", tunnelID, err)
 	}
 	if tunnel.Instance != claims.Instance {
-		return relay.ErrNotFound
+		return "", relay.ErrNotFound
 	}
-	return nil
+	return tunnel.Instance, nil
 }

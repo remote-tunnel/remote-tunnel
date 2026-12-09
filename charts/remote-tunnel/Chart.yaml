@@ -1,0 +1,17 @@
+apiVersion: v2
+name: remote-tunnel
+description: Self-hosted tunnels for VS Code remote development, with the Tunnel and Workspace resources.
+type: application
+# The chart's version; bump it on every change to the chart.
+version: 0.1.0
+# The version of the server, operator and agent images the chart deploys by default.
+appVersion: "0.1.0"
+# CEL validation of the CRDs needs Kubernetes 1.30 or later.
+kubeVersion: ">=1.30.0-0"
+home: https://github.com/remote-tunnel/remote-tunnel
+sources:
+  - https://github.com/remote-tunnel/remote-tunnel
+keywords:
+  - vscode
+  - remote-development
+  - tunnel

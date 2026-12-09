@@ -80,6 +80,10 @@ type TunnelHost struct {
 	ServiceAccount string `json:"serviceAccount,omitempty"`
 }
 
+// TunnelConditionHostConnected is true while a host serves the tunnel through the
+// relay.
+const TunnelConditionHostConnected = "HostConnected"
+
 // TunnelStatus is the observed state of a tunnel, maintained by the tunnel server.
 type TunnelStatus struct {
 	// Endpoints are the hosts registered to serve the tunnel.
@@ -87,6 +91,13 @@ type TunnelStatus struct {
 	// +listType=map
 	// +listMapKey=id
 	Endpoints []TunnelEndpoint `json:"endpoints,omitempty"`
+
+	// Conditions describe the tunnel's state. HostConnected tells whether a host is
+	// connected to the relay for this tunnel.
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
 // TunnelEndpoint records a host registered to serve a tunnel.
@@ -115,6 +126,7 @@ type TunnelEndpoint struct {
 // +kubebuilder:resource:shortName=tun
 // +kubebuilder:printcolumn:name="Owner",type=string,JSONPath=`.spec.owner`
 // +kubebuilder:printcolumn:name="Host SA",type=string,JSONPath=`.spec.host.serviceAccount`
+// +kubebuilder:printcolumn:name="Connected",type=string,JSONPath=`.status.conditions[?(@.type=="HostConnected")].status`
 // +kubebuilder:printcolumn:name="Host ID",type=string,JSONPath=`.status.endpoints[0].hostId`,priority=1
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // +kubebuilder:validation:XValidation:rule="self.metadata.name.matches('^[a-z0-9][a-z0-9-]{1,58}[a-z0-9]$')",message="the name is the tunnel id: 3 to 60 lowercase letters, digits and hyphens, not starting or ending with a hyphen"

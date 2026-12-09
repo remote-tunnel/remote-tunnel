@@ -43,7 +43,7 @@ func newFixture(t *testing.T) *fixture {
 		Store:           f.store,
 		Signer:          signer,
 		RelayURL:        "wss://relay.test/",
-		OnTunnelDeleted: func(id string) { f.deleted = append(f.deleted, id) },
+		OnTunnelDeleted: func(id, _ string) { f.deleted = append(f.deleted, id) },
 		Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if err != nil {
@@ -480,11 +480,19 @@ func TestRelayAuthorizer(t *testing.T) {
 		if auth != "" {
 			req.Header.Set("Authorization", auth)
 		}
-		return authorizer.Authorize(req, tunnelID, scope)
+		_, err := authorizer.Authorize(req, tunnelID, scope)
+		return err
 	}
 
 	if err := authorize(tokens[token.ScopeHost], "tunnel-one", relay.ScopeHost); err != nil {
 		t.Errorf("host token on the host endpoint: %v", err)
+	}
+	// The authorizer names the instance the token was issued for.
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("Authorization", tokens[token.ScopeHost])
+	stored, _ := f.store.Get(context.Background(), "tunnel-one")
+	if instance, err := authorizer.Authorize(req, "tunnel-one", relay.ScopeHost); err != nil || instance != stored.Instance || instance == "" {
+		t.Errorf("Authorize = %q, %v; want the instance %q", instance, err, stored.Instance)
 	}
 	if err := authorize(tokens[token.ScopeConnect], "tunnel-one", relay.ScopeConnect); err != nil {
 		t.Errorf("connect token on the client endpoint: %v", err)

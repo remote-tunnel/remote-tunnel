@@ -66,9 +66,11 @@ var (
 	ErrNotFound     = errors.New("relay: tunnel not found")
 )
 
-// Authorizer decides whether a request may use a tunnel with the given scope.
+// Authorizer decides whether a request may use a tunnel with the given scope. It returns
+// the instance of the tunnel the credentials were issued for, which tells a tunnel
+// apart from an earlier one with the same id.
 type Authorizer interface {
-	Authorize(r *http.Request, tunnelID string, scope Scope) error
+	Authorize(r *http.Request, tunnelID string, scope Scope) (instance string, err error)
 }
 
 // AccessToken extracts the token from an "Authorization: tunnel <token>" header, the
@@ -94,6 +96,10 @@ type Config struct {
 	// HandshakeTimeout bounds the SSH handshake with a host and the opening of a client
 	// stream. Zero selects a default.
 	HandshakeTimeout time.Duration
+	// OnHostChange, if set, is called after a tunnel's host connected or went away. It
+	// runs on the connection's goroutine and must not block; call HostInstance for the
+	// current state.
+	OnHostChange func(tunnelID string)
 }
 
 // Relay tracks connected hosts and pipes clients to them. It is safe for concurrent use.
@@ -107,8 +113,9 @@ type Relay struct {
 }
 
 type host struct {
-	id      string // value of HostIDHeader, may be empty
-	session *plainssh.Session
+	id       string // value of HostIDHeader, may be empty
+	instance string // the tunnel instance the host was admitted for
+	session  *plainssh.Session
 }
 
 // New returns a Relay.
@@ -150,14 +157,37 @@ func (r *Relay) Close() {
 }
 
 // DisconnectHost drops the host connection of a tunnel, if there is one, which also
-// ends its client streams. It is used when a tunnel is deleted.
-func (r *Relay) DisconnectHost(tunnelID string) {
+// ends its client streams. It is used when a tunnel is deleted. With a non-empty
+// instance, only a host admitted for that instance of the tunnel is dropped, so a late
+// notice about a deleted tunnel spares the host of a new one with the same id.
+func (r *Relay) DisconnectHost(tunnelID, instance string) {
 	r.mu.Lock()
 	current := r.hosts[tunnelID]
+	if current == nil || (instance != "" && current.instance != instance) {
+		r.mu.Unlock()
+		return
+	}
 	delete(r.hosts, tunnelID)
 	r.mu.Unlock()
-	if current != nil {
-		current.session.Close()
+	current.session.Close()
+	r.notify(tunnelID)
+}
+
+// HostInstance reports whether a host is connected for the tunnel, and the tunnel
+// instance it was admitted for.
+func (r *Relay) HostInstance(tunnelID string) (instance string, connected bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	current := r.hosts[tunnelID]
+	if current == nil || current.session.Err() != nil {
+		return "", false
+	}
+	return current.instance, true
+}
+
+func (r *Relay) notify(tunnelID string) {
+	if r.cfg.OnHostChange != nil {
+		r.cfg.OnHostChange(tunnelID)
 	}
 }
 
@@ -165,13 +195,14 @@ var tunnelIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 // admit runs the checks shared by both endpoints. It writes the error response itself
 // and reports whether the request may proceed.
-func (r *Relay) admit(w http.ResponseWriter, req *http.Request, scope Scope, subprotocol string) (tunnelID string, ok bool) {
+func (r *Relay) admit(w http.ResponseWriter, req *http.Request, scope Scope, subprotocol string) (tunnelID, instance string, ok bool) {
 	tunnelID = req.PathValue("tunnelID")
 	if !tunnelIDPattern.MatchString(tunnelID) {
 		http.Error(w, "invalid tunnel id", http.StatusBadRequest)
-		return "", false
+		return "", "", false
 	}
-	if err := r.cfg.Authorizer.Authorize(req, tunnelID, scope); err != nil {
+	instance, err := r.cfg.Authorizer.Authorize(req, tunnelID, scope)
+	if err != nil {
 		switch {
 		case errors.Is(err, ErrUnauthorized):
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -183,13 +214,13 @@ func (r *Relay) admit(w http.ResponseWriter, req *http.Request, scope Scope, sub
 			r.log.Error("authorization failed", "tunnel", tunnelID, "scope", string(scope), "err", err)
 			http.Error(w, "internal error", http.StatusInternalServerError)
 		}
-		return "", false
+		return "", "", false
 	}
 	if !offersSubprotocol(req, subprotocol) {
 		http.Error(w, "the "+subprotocol+" WebSocket subprotocol is required", http.StatusBadRequest)
-		return "", false
+		return "", "", false
 	}
-	return tunnelID, true
+	return tunnelID, instance, true
 }
 
 func offersSubprotocol(req *http.Request, want string) bool {
@@ -227,7 +258,7 @@ func conflicts(current *host, newID string) bool {
 }
 
 func (r *Relay) handleHost(w http.ResponseWriter, req *http.Request) {
-	tunnelID, ok := r.admit(w, req, ScopeHost, HostSubprotocol)
+	tunnelID, instance, ok := r.admit(w, req, ScopeHost, HostSubprotocol)
 	if !ok {
 		return
 	}
@@ -259,7 +290,7 @@ func (r *Relay) handleHost(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	current := &host{id: hostID, session: session}
+	current := &host{id: hostID, instance: instance, session: session}
 	r.mu.Lock()
 	if r.closed || conflicts(r.hosts[tunnelID], hostID) {
 		// Lost a race with a shutdown or with another host while handshaking.
@@ -274,6 +305,7 @@ func (r *Relay) handleHost(w http.ResponseWriter, req *http.Request) {
 		previous.session.Close()
 	}
 	log.Info("host connected", "ident", session.PeerIdent(), "replaced", previous != nil)
+	r.notify(tunnelID)
 
 	// A V1 host never opens channels towards the relay. Refuse any that arrive instead
 	// of leaving them pending.
@@ -289,15 +321,19 @@ func (r *Relay) handleHost(w http.ResponseWriter, req *http.Request) {
 
 	<-session.Done()
 	r.mu.Lock()
-	if r.hosts[tunnelID] == current {
+	wasCurrent := r.hosts[tunnelID] == current
+	if wasCurrent {
 		delete(r.hosts, tunnelID)
 	}
 	r.mu.Unlock()
 	log.Info("host disconnected", "err", session.Err())
+	if wasCurrent {
+		r.notify(tunnelID)
+	}
 }
 
 func (r *Relay) handleClient(w http.ResponseWriter, req *http.Request) {
-	tunnelID, ok := r.admit(w, req, ScopeConnect, ClientSubprotocol)
+	tunnelID, _, ok := r.admit(w, req, ScopeConnect, ClientSubprotocol)
 	if !ok {
 		return
 	}

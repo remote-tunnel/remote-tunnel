@@ -90,6 +90,7 @@ func run() error {
 
 	var store management.Store
 	var kube *kubernetesSetup
+	var tunnelControllers *controllers
 	if *storeKind == "kubernetes" || *tokenAudience != "" {
 		if kube, err = newKubernetesSetup(*namespace); err != nil {
 			return err
@@ -99,6 +100,9 @@ func run() error {
 	case "memory":
 	case "kubernetes":
 		if store, err = kube.store(); err != nil {
+			return err
+		}
+		if tunnelControllers, err = kube.controllers(); err != nil {
 			return err
 		}
 	default:
@@ -112,12 +116,17 @@ func run() error {
 		authenticators = append(authenticators, review)
 	}
 
+	var onHostChange func(string)
+	if tunnelControllers != nil {
+		onHostChange = tunnelControllers.hostStatus.HostChanged
+	}
 	tunnelServer, err := server.New(server.Config{
 		PublicURL:     *publicURL,
 		Authenticator: authenticators,
 		SigningKey:    signingKey,
 		Store:         store,
 		ClusterID:     *clusterID,
+		OnHostChange:  onHostChange,
 
 		RelayURLFromRequest: *relayFromHost,
 		Logger:              logger,
@@ -125,9 +134,8 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if *storeKind == "kubernetes" {
-		// Tunnels can also be deleted with kubectl; drop their hosts when that happens.
-		if err := kube.watchDeletions(ctx, logger, tunnelServer.DisconnectHost); err != nil {
+	if tunnelControllers != nil {
+		if err := tunnelControllers.start(ctx, logger, tunnelServer); err != nil {
 			return err
 		}
 	}

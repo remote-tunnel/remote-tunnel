@@ -1,0 +1,10 @@
+# Values for a single-node development cluster without images: the binaries are copied
+# to /opt/vstunnel/bin on the node (scripts/k8s-dev.sh does this).
+devHostPath:
+  enabled: true
+server:
+  publicURL: http://127.0.0.1:18080
+  auth:
+    users:
+      - name: dev
+        token: dev-token-for-tests-only-0123456789

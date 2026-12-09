@@ -1,0 +1,34 @@
+{{- if .Values.server.ingress.enabled }}
+{{- if not .Values.server.ingress.host }}
+{{- fail "server.ingress.host is required with server.ingress.enabled" }}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "remote-tunnel.server.name" . }}
+  labels:
+    {{- include "remote-tunnel.labels" (dict "ctx" . "component" "server") | nindent 4 }}
+  {{- with .Values.server.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.server.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- with .Values.server.ingress.tls }}
+  tls:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - host: {{ .Values.server.ingress.host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "remote-tunnel.server.name" . }}
+                port:
+                  name: http
+{{- end }}

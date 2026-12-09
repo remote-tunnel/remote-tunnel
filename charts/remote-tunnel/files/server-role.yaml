@@ -1,0 +1,24 @@
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: tunnel-server
+rules:
+- apiGroups:
+  - remote-tunnel.github.io
+  resources:
+  - tunnels
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - update
+  - watch
+- apiGroups:
+  - remote-tunnel.github.io
+  resources:
+  - tunnels/status
+  verbs:
+  - get
+  - update

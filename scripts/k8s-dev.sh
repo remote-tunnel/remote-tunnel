@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Deploys the tunnel server and a development pod with the agent to the single-node
-# kubeadm cluster in the lima VM "dev-cp", for manual end-to-end testing.
+# Deploys the tunnel server, the operator, a development pod with the agent and a
+# Workspace to the single-node kubeadm cluster in the lima VM "dev-cp", for manual
+# end-to-end testing.
 #
 # Usage:
 #   scripts/k8s-dev.sh up        build, copy binaries into the VM, deploy, port-forward
@@ -21,8 +22,9 @@ LOCAL_PORT="${LOCAL_PORT:-18080}"
 NAMESPACE=vstunnel
 REMOTE_BIN=/opt/vstunnel/bin
 MANIFEST="$ROOT/deploy/k8s/dev-hostpath.yaml"
-CRD="$ROOT/config/crd/bases/remote-tunnel.github.io_tunnels.yaml"
-ROLE="$ROOT/config/rbac/role.yaml"
+CRDS=(tunnels workspaces)
+ROLES=("$ROOT/config/rbac/role.yaml" "$ROOT/config/rbac/operator/role.yaml")
+WORKSPACE=k8s-dev-ws
 
 mkdir -p "$STATE"
 LOG="$STATE/k8s-dev.log"
@@ -65,7 +67,7 @@ up() {
 		*) echo "unsupported VM architecture" >&2; exit 1 ;;
 	esac
 	mkdir -p "$STATE/bin"
-	for cmd in tunnel-server tunnel-agent; do
+	for cmd in tunnel-server tunnel-agent tunnel-operator; do
 		(cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags='-s -w' -o "$STATE/bin/$cmd" "./cmd/$cmd")
 	done
 	ok
@@ -84,7 +86,7 @@ up() {
 
 	step "copy binaries into the VM ($INSTANCE:$REMOTE_BIN)"
 	vm sudo -n mkdir -p "$REMOTE_BIN"
-	for cmd in tunnel-server tunnel-agent; do
+	for cmd in tunnel-server tunnel-agent tunnel-operator; do
 		limactl copy "$STATE/bin/$cmd" "$INSTANCE:/tmp/$cmd"
 		vm sudo -n install -m 0755 "/tmp/$cmd" "$REMOTE_BIN/$cmd"
 		vm rm -f "/tmp/$cmd"
@@ -107,18 +109,25 @@ up() {
 	vm rm -rf "$remote_dir"
 	ok
 
-	step "apply the CRD, the server role and $MANIFEST"
-	kube apply -f - < "$CRD"
-	kube wait --for=condition=Established crd/tunnels.remote-tunnel.github.io --timeout=60s
-	kube apply -f - < "$ROLE"
+	step "apply the CRDs, the roles and $MANIFEST"
+	for crd in "${CRDS[@]}"; do
+		kube apply -f - < "$ROOT/config/crd/bases/remote-tunnel.github.io_$crd.yaml"
+		kube wait --for=condition=Established "crd/$crd.remote-tunnel.github.io" --timeout=60s
+	done
+	for role in "${ROLES[@]}"; do
+		kube apply -f - < "$role"
+	done
 	kube apply -f - < "$MANIFEST"
 	# Pick up new binaries on a re-run.
-	kube -n "$NAMESPACE" rollout restart deployment/tunnel-server
+	kube -n "$NAMESPACE" rollout restart deployment/tunnel-server deployment/tunnel-operator
 	ok
 
-	step "wait for the server and the dev pod"
+	step "wait for the server, the operator, the dev pod and workspace $WORKSPACE"
 	kube -n "$NAMESPACE" rollout status deployment/tunnel-server --timeout=180s
+	kube -n "$NAMESPACE" rollout status deployment/tunnel-operator --timeout=180s
 	kube -n "$NAMESPACE" wait --for=condition=Ready pod/dev-pod --timeout=180s
+	# The first start pulls the workspace image.
+	kube -n "$NAMESPACE" wait --for=condition=Ready "workspace/$WORKSPACE" --timeout=600s
 	ok
 
 	step "port-forward 127.0.0.1:$LOCAL_PORT to the server"
@@ -138,8 +147,11 @@ up() {
 
 status() {
 	kube -n "$NAMESPACE" get pods -o wide
+	kube -n "$NAMESPACE" get workspaces,tunnels
 	echo "--- server log"
 	kube -n "$NAMESPACE" logs deployment/tunnel-server --tail=20
+	echo "--- operator log"
+	kube -n "$NAMESPACE" logs deployment/tunnel-operator --tail=20
 	echo "--- dev-pod log"
 	kube -n "$NAMESPACE" logs dev-pod --tail=30
 }
@@ -150,10 +162,12 @@ down() {
 	stop_port_forward
 	ok
 	step "delete namespace $NAMESPACE and the cluster-wide objects"
-	kube delete namespace "$NAMESPACE" --ignore-not-found --wait=true --timeout=120s
+	kube delete namespace "$NAMESPACE" --ignore-not-found --wait=true --timeout=180s
 	kube delete clusterrolebinding vstunnel-tunnel-server-auth-delegator --ignore-not-found
-	kube delete clusterrole tunnel-server --ignore-not-found
-	kube delete crd tunnels.remote-tunnel.github.io --ignore-not-found
+	kube delete clusterrole tunnel-server tunnel-operator --ignore-not-found
+	for crd in "${CRDS[@]}"; do
+		kube delete crd "$crd.remote-tunnel.github.io" --ignore-not-found
+	done
 	ok
 	step "remove $REMOTE_BIN and the port forward log from the VM"
 	vm sudo -n rm -rf /opt/vstunnel /tmp/vstunnel-port-forward.log
@@ -164,5 +178,5 @@ case "${1:-}" in
 	up) up ;;
 	status) status ;;
 	down) down ;;
-	*) sed -n '2,13p' "${BASH_SOURCE[0]}"; exit 2 ;;
+	*) sed -n '2,14p' "${BASH_SOURCE[0]}"; exit 2 ;;
 esac

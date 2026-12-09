@@ -1,0 +1,11 @@
+# Editors reach the server on a node port, without an ingress controller.
+server:
+  publicURL: http://192.0.2.10:30080
+  service:
+    type: NodePort
+    nodePort: 30080
+    externalTrafficPolicy: Local
+  auth:
+    users:
+      - name: dev
+        token: dev-token-for-tests-only-0123456789

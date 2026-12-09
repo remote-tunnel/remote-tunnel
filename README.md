@@ -98,14 +98,120 @@ spec:
   change or delete it, nor its ports.
 - A managed agent reads the tunnel's ports when it connects; after changing
   `spec.ports`, restart the agent (or its pod) to expose the new set.
+- Each Tunnel's `HostConnected` condition tells whether a host is connected
+  (`kubectl get tun` shows it). Deleting a Tunnel drops its host. Only the server process
+  a host is connected to knows it, so the server runs as a single replica.
+
+### Workspaces
+
+`tunnel-operator` turns a `Workspace` into a development environment: a pod running your
+image with the agent in it, the ServiceAccount the agent authenticates as, the Tunnel it
+serves and, optionally, a PersistentVolumeClaim for `/workspace`. The Workspace's name is
+the tunnel id, so its owner sees it in the editor and connects with a click
+(`status.uri` is the `vscode-remote://` URI of the folder).
+
+```yaml
+apiVersion: remote-tunnel.github.io/v1alpha1
+kind: Workspace
+metadata:
+  name: alice-dev
+spec:
+  owner: alice
+  image: ghcr.io/acme/dev-go:1.27   # needs glibc and CA certificates
+  storage: { size: 20Gi, retainOnDelete: true }
+  vscode: { server: vscodium }      # or vscode, with acceptLicenseTerms: true
+  ports: [{ port: 3000, protocol: http }]
+  # command: [my-daemon]            # optional: runs next to the agent
+```
+
+- Workspaces must live in the tunnel server's namespace, where the operator runs; it
+  needs the role in [`config/rbac/operator/role.yaml`](config/rbac/operator/role.yaml)
+  there.
+- An init container copies the agent into the pod (`tunnel-agent install DIR`), and the
+  agent takes over the container's entrypoint: the image's own entrypoint and command do
+  not run. To run a process next to the agent, give it as `command` and `args`; the agent
+  runs it as `tunnel-agent ... -- command args` and the container restarts when it
+  exits.
+- The operator needs `-server-url`, the server's URL as seen from pods, and
+  `-agent-image`, an image holding the agent at `/tunnel-agent` (or `-agent-command`).
+  No such image is published yet; build one from the static binary, for example
+  `FROM scratch` plus `COPY tunnel-agent /tunnel-agent`. The development setup below
+  copies the agent from the node instead (`-agent-host-path`).
+- Anyone who can create Workspaces or Tunnels in the server's namespace can name any
+  user as their owner, and that user's editor then lists a machine they control. Give
+  write access to those resources in that namespace to administrators only.
+- A change to the operator that changes the pods it builds, such as new agent flags,
+  replaces every workspace pod when the new operator starts, closing open editor
+  sessions. Upgrade the operator when that is acceptable.
+- A change to the Workspace replaces its pod. With `retainOnDelete` the claim outlives
+  the Workspace, and a new Workspace of the same name takes it over.
+- `status.phase` is `Pending` until the pod runs, `Starting` until its agent connects,
+  then `Running`; the `Ready` condition says why it is not ready, for example
+  `ImagePullBackOff`.
+- A larger `storage.size` grows the claim if its storage class can expand volumes;
+  otherwise the `StorageResized` condition reports the refusal and the workspace keeps
+  running on the claim as it is.
 
 The API types live in `api/v1alpha1`. After changing them or their kubebuilder markers,
-regenerate the DeepCopy code and the manifests with `make generate manifests`.
+regenerate the DeepCopy code and the manifests with `make generate manifests`; it also
+copies the CRDs and RBAC rules into the Helm chart.
+
+### Installing with Helm
+
+[`charts/remote-tunnel`](charts/remote-tunnel) installs the CRDs, the server and the
+operator into one namespace:
+
+Editors outside the cluster reach the server through an Ingress, a node port, or
+both; workspace agents always use the in-cluster Service.
+
+```sh
+# Through an Ingress, with TLS terminated there
+helm install remote-tunnel charts/remote-tunnel --namespace remote-tunnel --create-namespace \
+  --set server.publicURL=https://tunnel.example.com \
+  --set server.ingress.enabled=true --set server.ingress.host=tunnel.example.com
+
+# On a node port, without an ingress controller (plain HTTP)
+helm install remote-tunnel charts/remote-tunnel --namespace remote-tunnel --create-namespace \
+  --set server.publicURL=http://192.0.2.10:30080 \
+  --set server.service.type=NodePort --set server.service.nodePort=30080
+```
+
+- The relay keeps WebSockets open while an editor is connected, so the ingress
+  controller must pass WebSocket upgrades through. The relay pings every 30 seconds,
+  which keeps connections from looking idle to controllers with longer idle timeouts;
+  a controller that caps a connection's total lifetime needs that raised. Tested
+  with Traefik v3.8 and its default timeouts (see
+  [`ci/ingress-values.yaml`](charts/remote-tunnel/ci/ingress-values.yaml)).
+- A node port serves plain HTTP, so access tokens cross the network unencrypted; keep
+  it to trusted networks or put TLS in front. `server.service.type=LoadBalancer`
+  works the same way where the cluster has a load balancer.
+- `server.relayURLFromRequest` (on by default) hands every caller relay URLs under
+  the address it used, which is what lets editors and in-cluster agents reach the
+  same server under different names.
+
+- Editor users come from `server.auth.users` or a Secret named by
+  `server.auth.existingSecret` (key `users.json`); agents in workspace pods use
+  ServiceAccount tokens (`server.auth.tokenReview`).
+- The token signing key is generated at install and kept on upgrades, unless
+  `server.signingKey.existingSecret` names one. When the chart is only rendered
+  (`helm template`, or a GitOps tool that renders it), name an existing Secret: a
+  render cannot look the generated key up, so each one would replace it and invalidate
+  every issued token.
+- The server always runs as one replica and is replaced, not rolled, on upgrade.
+- The images default to `ghcr.io/remote-tunnel/tunnel-{server,operator,agent}` tagged
+  with the chart's appVersion, which are not published yet. On a single-node
+  development cluster, `devHostPath.enabled=true` runs the binaries from a node
+  directory instead; see [`ci/dev-hostpath-values.yaml`](charts/remote-tunnel/ci/dev-hostpath-values.yaml).
+- Helm installs the CRDs in `crds/` but never upgrades or deletes them: after a chart
+  upgrade that changes them, apply `charts/remote-tunnel/crds/` yourself.
+
+`make chart-lint` lints the chart and renders it with its test values.
 
 ## Trying it on a local Kubernetes cluster
 
-[`scripts/k8s-dev.sh`](scripts/k8s-dev.sh) deploys the server and a development pod with
-the agent to a single-node cluster in a [lima](https://lima-vm.io) VM, using
+[`scripts/k8s-dev.sh`](scripts/k8s-dev.sh) deploys the server, the operator, a
+development pod with the agent and the Workspace `k8s-dev-ws` to a single-node cluster in
+a [lima](https://lima-vm.io) VM, using
 [`deploy/k8s/dev-hostpath.yaml`](deploy/k8s/dev-hostpath.yaml):
 
 ```sh
@@ -135,13 +241,16 @@ The end-to-end test with the editor extension needs a compiled checkout of it; s
 
 | Path | Contents |
 |---|---|
-| `cmd/` | The two commands |
+| `cmd/` | The server, the agent and the operator |
 | `internal/plainssh` | The unencrypted SSH subset spoken between hosts and the relay |
 | `internal/relay` | Relay endpoints for hosts and clients |
 | `internal/management`, `internal/token` | Management API and tunnel access tokens |
 | `internal/agent` | The host: relay connection, end-to-end SSH, port forwarding, VS Code Servers |
 | `internal/controlproto` | VS Code CLI control protocol messages |
 | `internal/mgmtclient`, `internal/wsstream`, `internal/server` | Client of the management API, WebSocket streams, server assembly |
+| `api/v1alpha1`, `internal/kubestore`, `internal/kubeauth` | Tunnel and Workspace types, the Kubernetes store, TokenReview authentication |
+| `internal/controller` | The operator's Workspace controller |
+| `config/`, `charts/remote-tunnel` | Generated CRDs and RBAC, the Helm chart |
 
 ## License
 

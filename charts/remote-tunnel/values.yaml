@@ -1,0 +1,142 @@
+# Images of the server, the operator and the agent. They are named
+# <registry>/tunnel-server, <registry>/tunnel-operator and <registry>/tunnel-agent and
+# tagged with the chart's appVersion unless overridden. No images are published yet:
+# build your own from the static binaries, or use devHostPath.
+image:
+  registry: ghcr.io/remote-tunnel
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# Runs the binaries from a directory on the node in a stock image instead of the images
+# above. For single-node development clusters only: copy tunnel-server, tunnel-operator
+# and tunnel-agent to that directory on the node first.
+devHostPath:
+  enabled: false
+  path: /opt/vstunnel/bin
+  image: docker.io/library/debian:bookworm-slim
+
+server:
+  # Base URL under which editors reach the server from outside the cluster: the
+  # ingress host (https://tunnel.example.com) or a node address and the node port
+  # (http://192.0.2.10:30080). Required.
+  publicURL: ""
+  # Hand each caller a relay URL built from the host name it used. Leave it on when
+  # the server is reached under several names, as it is whenever editors come in
+  # through an ingress or a node port and workspace agents through the in-cluster
+  # Service. Behind a proxy that terminates TLS, the proxy must set
+  # X-Forwarded-Proto: https (Traefik and most ingress controllers do).
+  relayURLFromRequest: true
+  # Cluster id reported to clients; the server's default when empty.
+  clusterID: ""
+  debug: false
+
+  image:
+    repository: ""
+    tag: ""
+
+  auth:
+    # Accept ServiceAccount tokens issued for this audience, checked with the
+    # TokenReview API. Agents in workspace pods authenticate this way; the operator
+    # gives them tokens for this audience.
+    tokenReview:
+      enabled: true
+      audience: remote-tunnel
+    # Users of editors. Either name a Secret with a users.json key:
+    #   {"users": [{"name": "alice", "token": "<at least 16 characters>"}]}
+    existingSecret: ""
+    # or list them here and the chart stores them in a Secret. The server reads them at
+    # startup: users listed here restart it when they change; after changing the
+    # Secret named above, restart the server yourself. Use long random tokens.
+    users: []
+    #  - name: alice
+    #    token: change-me-to-a-long-random-token
+
+  # Key that signs tunnel access tokens. Without an existing Secret (key signing-key,
+  # base64-encoded, at least 32 bytes), the chart generates one at install and keeps
+  # it on upgrades, so issued tokens stay valid. Keeping it needs Helm's lookup, which
+  # sees nothing when the chart is only rendered (helm template, or GitOps tools that
+  # render it): those must name an existing Secret, or every render brings a new key
+  # and invalidates all issued tokens.
+  signingKey:
+    existingSecret: ""
+
+  # Editors outside the cluster reach the server in one of two ways, or both:
+  #  - an Ingress (server.ingress), which can terminate TLS under a host name;
+  #  - the Service itself, as type NodePort (or LoadBalancer), on a port of every
+  #    node. Plain HTTP unless something in front adds TLS: the access tokens then
+  #    travel unencrypted, so keep it to trusted networks.
+  service:
+    # ClusterIP when only an Ingress is used; NodePort or LoadBalancer otherwise.
+    type: ClusterIP
+    port: 8080
+    # Node port with type NodePort or LoadBalancer, in the cluster's node port range
+    # (30000-32767 by default); Kubernetes picks one when empty.
+    nodePort: null
+    # Local keeps the client address and only answers on nodes running the server;
+    # Cluster (the default) answers on every node.
+    externalTrafficPolicy: ""
+    annotations: {}
+
+  # The relay uses WebSockets that stay open for as long as an editor is connected, so
+  # the ingress controller must pass WebSocket upgrades through. The relay pings every
+  # 30 seconds, so a controller that closes connections idle for longer than that,
+  # as most do by default, leaves them alone; one with a shorter idle timeout, or a
+  # cap on a connection's total lifetime, needs it raised. Tested with Traefik v3.8's
+  # defaults.
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    host: ""
+    tls: []
+    #  - secretName: tunnel-example-com-tls
+    #    hosts: [tunnel.example.com]
+
+  resources:
+    requests: { cpu: 50m, memory: 32Mi }
+    limits: { memory: 256Mi }
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+operator:
+  # Turns Workspaces into development pods. Without it, Tunnels still work.
+  enabled: true
+  image:
+    repository: ""
+    tag: ""
+  # The server's URL as seen from workspace pods; the in-cluster Service when empty.
+  serverURL: ""
+  # Elect a leader, for more than one replica.
+  leaderElection: false
+  replicas: 1
+  debug: false
+  agent:
+    # Image holding the agent that an init container copies into each workspace pod;
+    # <registry>/tunnel-agent when empty.
+    image:
+      repository: ""
+      tag: ""
+    # Path of the agent in that image.
+    command: /tunnel-agent
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { memory: 256Mi }
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
