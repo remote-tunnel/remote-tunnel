@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -433,5 +434,27 @@ func TestInstallerValidatesInput(t *testing.T) {
 		if _, err := NewInstaller(cfg); err == nil {
 			t.Errorf("%s: NewInstaller must fail", name)
 		}
+	}
+}
+
+func TestProgressReaderReportsPercentage(t *testing.T) {
+	var lines []string
+	logf := func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
+	// One read of everything; the zero last report time makes it report at once.
+	p := &progressReader{reader: bytes.NewReader(make([]byte, 3<<20)), total: 4 << 20, logf: logf}
+	if _, err := p.Read(make([]byte, 3<<20)); err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) == 0 || lines[0] != "Downloaded 3 of 4 MB (75%)" {
+		t.Errorf("known size: got %q", lines)
+	}
+
+	lines = nil
+	p = &progressReader{reader: bytes.NewReader(make([]byte, 1<<20)), total: -1, logf: logf}
+	if _, err := p.Read(make([]byte, 1<<20)); err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) == 0 || lines[0] != "Downloaded 1 MB" {
+		t.Errorf("unknown size: got %q", lines)
 	}
 }

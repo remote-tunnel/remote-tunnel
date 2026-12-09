@@ -36,7 +36,6 @@ const (
 
 	agentDir      = "/opt/remote-tunnel/bin"
 	agentTokenDir = "/var/run/secrets/remote-tunnel"
-	serversSubdir = ".remote-tunnel/servers"
 	workspaceName = "workspace"
 	installerName = "install-agent"
 	conflictRetry = 200 * time.Millisecond
@@ -45,10 +44,6 @@ const (
 	conflictRecheck = 30 * time.Second
 	podGoneRetry    = 2 * time.Second
 	defaultSeconds  = 3600
-
-	// Microsoft's VS Code Server, matching the official VS Code editor.
-	vscodeServerURL    = "https://update.code.visualstudio.com/commit:${commit}/server-${os}-${arch}/${quality}"
-	vscodeServerBinary = "code-server"
 )
 
 // AgentConfig says how workspaces get and run the tunnel agent.
@@ -98,6 +93,10 @@ type WorkspaceReconciler struct {
 	Client client.Client
 	Scheme *runtime.Scheme
 	Agent  AgentConfig
+	// PublicURL is the base URL under which editors reach the tunnel server. When set,
+	// each Workspace's status.uri names it, so the link opens without the editor being
+	// signed in to that server first.
+	PublicURL string
 }
 
 // +kubebuilder:rbac:groups=remote-tunnel.github.io,resources=workspaces,verbs=get;list;watch
@@ -432,15 +431,18 @@ func (r *WorkspaceReconciler) agentArgs(ws *v1alpha1.Workspace) []string {
 		"-tunnel=" + ws.Name,
 		"-managed",
 		"-token-file=" + agentTokenDir + "/token",
+		// Servers go to ~/.vscode-server of the image's user, as with Remote-SSH, which
+		// keeps them out of the workspace folder; they are downloaded again after a pod
+		// restart unless the image puts the home directory on persistent storage.
 		"-vscode",
-		// Under the workspace folder, so servers survive pod restarts with storage.
-		"-vscode-server-dir=" + v1alpha1.WorkspaceMountPath + "/" + serversSubdir,
 	}
-	if ws.Spec.VSCode.Server == v1alpha1.VSCodeServerVSCode {
-		args = append(args, "-vscode-server-url="+vscodeServerURL, "-vscode-server-binary="+vscodeServerBinary)
+	// The agent picks each editor's server itself; these cover editors that do not say
+	// which they are, and the licenses the owner accepted.
+	if server := ws.Spec.VSCode.Server; server != "" && server != v1alpha1.VSCodeServerVSCodium {
+		args = append(args, "-vscode-server-default="+server)
 	}
-	if ws.Spec.VSCode.AcceptLicenseTerms {
-		args = append(args, "-accept-server-license-terms")
+	if len(ws.Spec.VSCode.AcceptLicenses) > 0 {
+		args = append(args, "-accept-server-license-terms="+strings.Join(ws.Spec.VSCode.AcceptLicenses, ","))
 	}
 	if len(ws.Spec.Command) > 0 {
 		args = append(append(append(args, "--"), ws.Spec.Command...), ws.Spec.Args...)
@@ -513,9 +515,21 @@ func waitingReason(pod *corev1.Pod) (string, string) {
 	return "", ""
 }
 
-// ConnectURI is the editor URI that opens a workspace's folder through its tunnel.
-func ConnectURI(tunnelID string) string {
-	return "vscode-remote://vstunnel+" + tunnelID + v1alpha1.WorkspaceMountPath
+// ConnectURI is the editor URI that opens a workspace's folder through its tunnel. With
+// a publicURL the authority also names the server: vstunnel+<tunnel>.<hex>, where <hex>
+// is the lowercase hex of {"server": publicURL}, the format the editor extension parses
+// (src/authority.ts). It never carries a token: status is readable by everyone who may
+// read the Workspace.
+func ConnectURI(tunnelID, publicURL string) string {
+	authority := "vstunnel+" + tunnelID
+	if publicURL != "" {
+		// Marshaling a struct of one string cannot fail.
+		details, _ := json.Marshal(struct {
+			Server string `json:"server"`
+		}{strings.TrimRight(publicURL, "/")})
+		authority += "." + hex.EncodeToString(details)
+	}
+	return "vscode-remote://" + authority + v1alpha1.WorkspaceMountPath
 }
 
 func (r *WorkspaceReconciler) updateStatus(ctx context.Context, ws *v1alpha1.Workspace, update statusUpdate, result ctrl.Result) (ctrl.Result, error) {
@@ -523,7 +537,7 @@ func (r *WorkspaceReconciler) updateStatus(ctx context.Context, ws *v1alpha1.Wor
 	status.ObservedGeneration = ws.Generation
 	status.Phase = update.phase
 	status.TunnelID = ws.Name
-	status.URI = ConnectURI(ws.Name)
+	status.URI = ConnectURI(ws.Name, r.PublicURL)
 	status.PodName = update.podName
 	meta.SetStatusCondition(&status.Conditions, metav1.Condition{
 		Type:               v1alpha1.WorkspaceConditionReady,

@@ -71,9 +71,21 @@ export VSTUNNEL_TOKEN=<the user's token>
 ```
 
 With `-vscode` the agent downloads and starts the VS Code Server matching the editor that
-connects. By default it fetches VSCodium's server builds; for Microsoft's VS Code Server
-pass `-vscode-server-url`, `-vscode-server-binary code-server` and, only after reading and
-accepting its license, `-accept-server-license-terms`. See `tunnel-agent -h`.
+connects, which the extension tells it: VSCodium, Microsoft's VS Code (stable and
+Insiders), Cursor or Antigravity IDE. Each server is installed under that
+editor's own server folder, as its remote-SSH support would: `~/.vscode-server/servers`,
+`~/.vscodium-server/servers`, `~/.cursor-server/servers`,
+`~/.antigravity-ide-server/servers` (`-vscode-server-dir` puts them all elsewhere), next to
+the data and extensions the servers keep there. The editor shows download progress.
+
+Only VSCodium's server is free software. The others start only once you have read their
+license and named the distribution in `-accept-server-license-terms`, for example
+`-accept-server-license-terms=vscode,cursor`; an editor of another one gets an error that
+says so. `-vscode-server-default` picks the server for editors that do not say which they
+are (older versions of the extension; default `vscodium`). `-vscode-server-url` and
+`-vscode-server-binary` name a server of your own, a mirror for example, for every editor;
+other editors, such as a Code - OSS you built yourself, need them.
+See `tunnel-agent -h`.
 
 ## Running in Kubernetes
 
@@ -112,8 +124,11 @@ spec:
 `tunnel-operator` turns a `Workspace` into a development environment: a pod running your
 image with the agent in it, the ServiceAccount the agent authenticates as, the Tunnel it
 serves and, optionally, a PersistentVolumeClaim for `/workspace`. The Workspace's name is
-the tunnel id, so its owner sees it in the editor and connects with a click
-(`status.uri` is the `vscode-remote://` URI of the folder).
+the tunnel id, so its owner sees it in the editor and connects with a click.
+`status.uri` is the `vscode-remote://` URI of the folder; when the operator knows the
+server's public URL (`-public-url`, the chart's `server.publicURL`) the URI names that
+server too (`vstunnel+<name>.<hex>`), so it opens in an editor that has a token for that
+server without choosing it first. It never contains a token.
 
 ```yaml
 apiVersion: remote-tunnel.github.io/v1alpha1
@@ -124,7 +139,7 @@ spec:
   owner: alice
   image: ghcr.io/acme/dev-go:1.27   # needs glibc and CA certificates
   storage: { size: 20Gi, retainOnDelete: true }
-  vscode: { server: vscodium }      # or vscode, with acceptLicenseTerms: true
+  vscode: { acceptLicenses: [vscode] }  # editors whose non-free server you accept: vscode, cursor, antigravity
   ports: [{ port: 3000, protocol: http }]
   # command: [my-daemon]            # optional: runs next to the agent
 ```

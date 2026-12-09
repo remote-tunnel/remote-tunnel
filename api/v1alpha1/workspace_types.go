@@ -92,27 +92,36 @@ type WorkspaceStorage struct {
 	RetainOnDelete bool `json:"retainOnDelete,omitempty"`
 }
 
-// VS Code Server distributions a workspace can use.
+// VS Code Server distributions. Each editor gets the server of its own distribution.
 const (
-	VSCodeServerVSCodium = "vscodium"
-	VSCodeServerVSCode   = "vscode"
+	VSCodeServerVSCodium    = "vscodium"
+	VSCodeServerVSCode      = "vscode"
+	VSCodeServerCursor      = "cursor"
+	VSCodeServerAntigravity = "antigravity"
 )
 
-// WorkspaceVSCode selects the VS Code Server.
-// +kubebuilder:validation:XValidation:rule="!has(self.server) || self.server != 'vscode' || (has(self.acceptLicenseTerms) && self.acceptLicenseTerms)",message="Microsoft's VS Code Server needs acceptLicenseTerms: read its license first"
+// WorkspaceVSCode configures the VS Code Servers editors start in the workspace. The
+// agent picks the server that matches the editor that connects: VSCodium, Microsoft's
+// VS Code, Cursor or Antigravity IDE. Servers that are not free software start only
+// once their license is accepted.
+// +kubebuilder:validation:XValidation:rule="!has(self.server) || self.server == 'vscodium' || (has(self.acceptLicenses) && self.server in self.acceptLicenses)",message="the default server is not free software: list it in acceptLicenses after reading its license"
 type WorkspaceVSCode struct {
-	// Server is the distribution editors get: "vscodium" for VSCodium's server, for
-	// VSCodium and Code - OSS editors, or "vscode" for Microsoft's, for the official
-	// VS Code editor.
+	// Server is the distribution for editors that do not say which they are (versions
+	// of the extension before they did).
 	// +optional
 	// +kubebuilder:default=vscodium
-	// +kubebuilder:validation:Enum=vscodium;vscode
+	// +kubebuilder:validation:Enum=vscodium;vscode;cursor;antigravity
 	Server string `json:"server,omitempty"`
 
-	// AcceptLicenseTerms accepts the license of the server being downloaded on the
-	// workspace owner's behalf. Microsoft's server requires it.
+	// AcceptLicenses lists the distributions whose server license the workspace owner
+	// has read and accepts: "vscode" (Microsoft's VS Code Server), "cursor",
+	// "antigravity". Editors of a distribution not listed here are refused, with an
+	// error naming it; VSCodium needs no entry.
 	// +optional
-	AcceptLicenseTerms bool `json:"acceptLicenseTerms,omitempty"`
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=3
+	// +kubebuilder:validation:items:Enum=vscode;cursor;antigravity
+	AcceptLicenses []string `json:"acceptLicenses,omitempty"`
 }
 
 // WorkspacePhase summarizes where a workspace is in its life.

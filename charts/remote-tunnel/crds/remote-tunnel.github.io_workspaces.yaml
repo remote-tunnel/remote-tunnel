@@ -396,27 +396,38 @@ spec:
                 description: VSCode selects the VS Code Server that editors start
                   in the workspace.
                 properties:
-                  acceptLicenseTerms:
+                  acceptLicenses:
                     description: |-
-                      AcceptLicenseTerms accepts the license of the server being downloaded on the
-                      workspace owner's behalf. Microsoft's server requires it.
-                    type: boolean
+                      AcceptLicenses lists the distributions whose server license the workspace owner
+                      has read and accepts: "vscode" (Microsoft's VS Code Server), "cursor",
+                      "antigravity". Editors of a distribution not listed here are refused, with an
+                      error naming it; VSCodium needs no entry.
+                    items:
+                      enum:
+                      - vscode
+                      - cursor
+                      - antigravity
+                      type: string
+                    maxItems: 3
+                    type: array
+                    x-kubernetes-list-type: set
                   server:
                     default: vscodium
                     description: |-
-                      Server is the distribution editors get: "vscodium" for VSCodium's server, for
-                      VSCodium and Code - OSS editors, or "vscode" for Microsoft's, for the official
-                      VS Code editor.
+                      Server is the distribution for editors that do not say which they are (versions
+                      of the extension before they did).
                     enum:
                     - vscodium
                     - vscode
+                    - cursor
+                    - antigravity
                     type: string
                 type: object
                 x-kubernetes-validations:
-                - message: 'Microsoft''s VS Code Server needs acceptLicenseTerms:
-                    read its license first'
-                  rule: '!has(self.server) || self.server != ''vscode'' || (has(self.acceptLicenseTerms)
-                    && self.acceptLicenseTerms)'
+                - message: 'the default server is not free software: list it in acceptLicenses
+                    after reading its license'
+                  rule: '!has(self.server) || self.server == ''vscodium'' || (has(self.acceptLicenses)
+                    && self.server in self.acceptLicenses)'
             required:
             - image
             - owner

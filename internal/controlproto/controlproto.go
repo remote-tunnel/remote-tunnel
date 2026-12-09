@@ -96,11 +96,15 @@ type ServeParams struct {
 	// Compress asks for compressed server messages in both directions.
 	Compress bool `msgpack:"compress,omitempty"`
 
-	// Version and Release are extensions of this project, not part of the CLI protocol.
-	// They name the editor release for hosts whose server downloads are keyed by
-	// version instead of commit. The CLI ignores fields it does not know.
-	Version string `msgpack:"vst_version,omitempty"`
-	Release string `msgpack:"vst_release,omitempty"`
+	// The vst_ fields are extensions of this project, not part of the CLI protocol; the
+	// CLI ignores fields it does not know. Version and Release name the editor release
+	// for hosts whose server downloads are keyed by version instead of commit; ServerApp
+	// is the editor's serverApplicationName, which tells VS Code from VSCodium, Cursor
+	// or Antigravity IDE; IDEVersion is Antigravity IDE's own version (ideVersion).
+	Version    string `msgpack:"vst_version,omitempty"`
+	Release    string `msgpack:"vst_release,omitempty"`
+	ServerApp  string `msgpack:"vst_server_app,omitempty"`
+	IDEVersion string `msgpack:"vst_ide_version,omitempty"`
 }
 
 // ServerMessage carries bytes of one attached server connection, in either direction.

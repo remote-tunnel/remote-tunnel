@@ -100,7 +100,8 @@ func TestEndToEndWithTheExtension(t *testing.T) {
 
 	request := launcher.last(t)
 	if request.Commit != "0123456789abcdef0123456789abcdef01234567" || request.Quality != "stable" ||
-		request.Version != "1.2.3" || request.Release != "45" {
+		request.Version != "1.2.3" || request.Release != "45" ||
+		request.ServerApp != "antigravity-ide-server" || request.IDEVersion != "2.10.0" {
 		t.Errorf("server request = %+v", request)
 	}
 	// The extension sends no token, so both sides use the one derived from the tunnel id.
