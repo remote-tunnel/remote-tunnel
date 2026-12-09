@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -39,7 +40,7 @@ func newFixture(t *testing.T) *fixture {
 	}
 	f := &fixture{t: t, store: NewMemoryStore(), signer: signer}
 	api, err := New(Config{
-		Authenticator:   StaticTokens{"alice-secret-token": "alice", "bob-secret-token": "bob"},
+		Authenticator:   StaticTokens{"alice-secret-token": {Name: "alice"}, "bob-secret-token": {Name: "bob"}},
 		Store:           f.store,
 		Signer:          signer,
 		RelayURL:        "wss://relay.test/",
@@ -379,7 +380,7 @@ func TestRequestValidation(t *testing.T) {
 }
 
 func TestStaticTokens(t *testing.T) {
-	tokens := StaticTokens{"alice-secret-token": "alice"}
+	tokens := StaticTokens{"alice-secret-token": {Name: "alice"}}
 	cases := map[string]string{
 		"Bearer alice-secret-token":  "alice",
 		"bearer alice-secret-token":  "alice",
@@ -397,7 +398,7 @@ func TestStaticTokens(t *testing.T) {
 			req.Header.Set("Authorization", header)
 		}
 		user, err := tokens.Authenticate(req)
-		if user != want || (err == nil) != (want != "") {
+		if user.Name != want || (err == nil) != (want != "") {
 			t.Errorf("Authenticate(%q) = %q, %v; want %q", header, user, err, want)
 		}
 		if want == "" && !errors.Is(err, ErrInvalidCredentials) {
@@ -529,6 +530,30 @@ func TestRelayAuthorizer(t *testing.T) {
 	}
 }
 
+func TestCallerGroups(t *testing.T) {
+	signer, _ := token.NewSigner(bytes.Repeat([]byte{3}, token.MinKeySize), "test")
+	api, err := New(Config{Authenticator: StaticTokens{
+		"alice-secret-token": {Name: "alice", Groups: []string{"dev"}},
+		"agent-secret-token": {Name: "agent", Groups: []string{"system:serviceaccounts", AuthenticatedGroup}},
+		"bob-secret-token-1": {Name: "bob"},
+	}, Store: NewMemoryStore(), Signer: signer, RelayURL: "wss://relay.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for tok, want := range map[string][]string{
+		"alice-secret-token": {"dev", AuthenticatedGroup},
+		"agent-secret-token": {"system:serviceaccounts", AuthenticatedGroup},
+		"bob-secret-token-1": {AuthenticatedGroup},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/tunnels", nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		c, apiErr := api.identify(req)
+		if apiErr != nil || !slices.Equal(c.groups, want) {
+			t.Errorf("%s: groups %v, %v; want %v", tok, c.groups, apiErr, want)
+		}
+	}
+}
+
 func TestNewValidatesConfig(t *testing.T) {
 	signer, _ := token.NewSigner(bytes.Repeat([]byte{3}, token.MinKeySize), "test")
 	valid := Config{Authenticator: StaticTokens{}, Store: NewMemoryStore(), Signer: signer, RelayURL: "wss://relay.test"}
@@ -559,7 +584,7 @@ func TestRelayURLFromRequest(t *testing.T) {
 	}
 	newAPI := func(fromRequest bool) http.Handler {
 		api, err := New(Config{
-			Authenticator:       StaticTokens{"alice-secret-token": "alice"},
+			Authenticator:       StaticTokens{"alice-secret-token": {Name: "alice"}},
 			Store:               store,
 			Signer:              signer,
 			RelayURL:            "wss://public.example",
@@ -621,7 +646,7 @@ func TestHostIdentity(t *testing.T) {
 	f.store.mu.Unlock()
 
 	api, err := New(Config{
-		Authenticator: StaticTokens{"agent-sa-token-123": agentIdentity},
+		Authenticator: StaticTokens{"agent-sa-token-123": {Name: agentIdentity}},
 		Store:         f.store,
 		Signer:        f.signer,
 		RelayURL:      "wss://relay.test",

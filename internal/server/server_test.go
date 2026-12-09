@@ -35,7 +35,7 @@ func startServer(t *testing.T) (*Server, *management.MemoryStore, string) {
 	store := management.NewMemoryStore()
 	tunnelServer, err := New(Config{
 		PublicURL:     baseURL,
-		Authenticator: management.StaticTokens{testUserToken: "e2e-user"},
+		Authenticator: management.StaticTokens{testUserToken: {Name: "e2e-user"}},
 		SigningKey:    bytes.Repeat([]byte{5}, token.MinKeySize),
 		Store:         store,
 		PingInterval:  -1,
@@ -105,6 +105,7 @@ func TestNewValidatesConfig(t *testing.T) {
 		"websocket public url":  func(c *Config) { c.PublicURL = "wss://example.com" },
 		"no authenticator":      func(c *Config) { c.Authenticator = nil },
 		"short signing key":     func(c *Config) { c.SigningKey = []byte("short") },
+		"oidc without client":   func(c *Config) { c.OIDC = &OIDCSettings{Issuer: "https://dex.example.com"} },
 	} {
 		cfg := valid
 		change(&cfg)
@@ -119,6 +120,34 @@ func TestNewValidatesConfig(t *testing.T) {
 		if got, err := relayURLFor(publicURL); err != nil || got != want {
 			t.Errorf("relayURLFor(%q) = %q, %v; want %q", publicURL, got, err, want)
 		}
+	}
+}
+
+func TestWellKnown(t *testing.T) {
+	read := func(cfg Config) (string, http.Header) {
+		t.Helper()
+		cfg.PublicURL = "https://tunnel.example.com"
+		cfg.Authenticator = management.StaticTokens{}
+		cfg.SigningKey = bytes.Repeat([]byte{5}, token.MinKeySize)
+		srv, err := New(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, WellKnownPath, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s = %d", WellKnownPath, rec.Code)
+		}
+		return rec.Body.String(), rec.Header()
+	}
+	// Without OIDC clients ask for a token.
+	if body, header := read(Config{}); body != "{}" || header.Get("Content-Type") != "application/json" {
+		t.Errorf("without OIDC: %q, %v", body, header)
+	}
+	oidc := &OIDCSettings{Issuer: "https://dex.example.com", ClientID: "remote-tunnel", Scopes: []string{"openid", "email"}}
+	want := `{"oidc":{"issuer":"https://dex.example.com","clientId":"remote-tunnel","scopes":["openid","email"]}}`
+	if body, _ := read(Config{OIDC: oidc}); body != want {
+		t.Errorf("with OIDC:\n got %s\nwant %s", body, want)
 	}
 }
 

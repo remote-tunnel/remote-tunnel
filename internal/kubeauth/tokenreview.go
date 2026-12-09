@@ -41,7 +41,7 @@ type TokenReview struct {
 }
 
 type cacheEntry struct {
-	user    string
+	user    management.UserInfo
 	expires time.Time
 }
 
@@ -66,12 +66,12 @@ func NewTokenReview(reviews authenticationclient.TokenReviewInterface, audience 
 // Authenticate implements management.Authenticator. Accepted tokens are remembered for
 // a minute to spare the API server; refused ones are not, so a token that becomes valid
 // is accepted at once.
-func (a *TokenReview) Authenticate(r *http.Request) (string, error) {
+func (a *TokenReview) Authenticate(r *http.Request) (management.UserInfo, error) {
 	presented, ok := management.BearerToken(r)
 	// Kubernetes tokens are JWTs. Anything else, such as a static token another
 	// authenticator did not recognize, is not sent to the API server.
 	if !ok || strings.Count(presented, ".") != 2 {
-		return "", management.ErrInvalidCredentials
+		return management.UserInfo{}, management.ErrInvalidCredentials
 	}
 	key := sha256.Sum256([]byte(presented))
 	if user, ok := a.cached(key); ok {
@@ -84,29 +84,30 @@ func (a *TokenReview) Authenticate(r *http.Request) (string, error) {
 		Spec: authenticationv1.TokenReviewSpec{Token: presented, Audiences: []string{a.audience}},
 	}, metav1.CreateOptions{})
 	if err != nil {
-		return "", fmt.Errorf("kubeauth: reviewing a token: %w", err)
+		return management.UserInfo{}, fmt.Errorf("kubeauth: reviewing a token: %w", err)
 	}
 	status := review.Status
 	// The API server returns the requested audiences the token is valid for; check it
 	// too, in case an authenticator behind it ignores audiences.
 	if !status.Authenticated || status.User.Username == "" || !slices.Contains(status.Audiences, a.audience) {
-		return "", management.ErrInvalidCredentials
+		return management.UserInfo{}, management.ErrInvalidCredentials
 	}
-	a.remember(key, status.User.Username)
-	return status.User.Username, nil
+	user := management.UserInfo{Name: status.User.Username, Groups: status.User.Groups}
+	a.remember(key, user)
+	return user, nil
 }
 
-func (a *TokenReview) cached(key [sha256.Size]byte) (string, bool) {
+func (a *TokenReview) cached(key [sha256.Size]byte) (management.UserInfo, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	entry, ok := a.cache[key]
 	if !ok || a.now().After(entry.expires) {
-		return "", false
+		return management.UserInfo{}, false
 	}
 	return entry.user, true
 }
 
-func (a *TokenReview) remember(key [sha256.Size]byte, user string) {
+func (a *TokenReview) remember(key [sha256.Size]byte, user management.UserInfo) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := a.now()

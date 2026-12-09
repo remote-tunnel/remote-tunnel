@@ -53,8 +53,10 @@ WebSocket → host's SSH session ← agent's relay host WebSocket. Both ends onl
   with the agent through it; the relay only copies bytes (`internal/relay`).
 - **`internal/management`**: REST API compatible with Dev Tunnels `2023-09-27-preview`
   (`/tunnels`, `/ports`, `/endpoints`, `tokenScopes`, `If-Match`/`If-None-Match`). Callers
-  are a user (an `Authenticator`: static tokens, or `kubeauth` TokenReview) or a tunnel
-  access token (`internal/token`, HMAC JWT with `tunnelId`, `vstInstance`, `scp`).
+  are a user (an `Authenticator` chain returning a `UserInfo` with name and groups:
+  `oidcauth` ID tokens, static tokens, `kubeauth` TokenReview) or a tunnel access
+  token (`internal/token`, HMAC JWT with `tunnelId`, `vstInstance`, `scp`). Names and
+  groups starting with `system:` come only from TokenReview.
   `permit`/`mayIssue` in `api.go` hold the authorization rules: owner may do anything;
   a tunnel's `HostIdentity` (a ServiceAccount named in the Tunnel's `spec.host`) may only
   serve it; host credentials may not change the ports of a tunnel with a host identity.

@@ -1,6 +1,7 @@
 # OIDC sign-in and access policies
 
-Status: proposed, not implemented.
+Status: phase 1 is implemented in the server and the chart; the extension's sign-in and
+phase 2 are not.
 
 This document plans two changes to who may use the tunnel server:
 
@@ -87,7 +88,8 @@ Rules:
 - The authenticator looks at bearer tokens that are JWTs whose `iss` is the configured
   issuer, and returns `ErrInvalidCredentials` for anything else without contacting the
   issuer, so ServiceAccount tokens still reach TokenReview. It goes before TokenReview
-  in the chain.
+  in the chain. A token of the issuer that fails the checks ends the chain
+  (`management.ErrRefused`), so it is not sent on to the API server.
 - `-oidc-required-groups` without `-oidc-groups-claim` would refuse every user, so the
   server refuses to start with it (and the chart refuses to render it).
 - If the issuer cannot be reached at startup, the server starts anyway, refuses OIDC

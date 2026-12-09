@@ -3,6 +3,7 @@
 package server
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -39,8 +40,28 @@ type Config struct {
 	// OnHostChange, if set, is called when a tunnel's host connects or goes away; see
 	// relay.Config.OnHostChange. It must not block.
 	OnHostChange func(tunnelID string)
+	// OIDC, if set, is published at /.well-known/remote-tunnel so clients know how to
+	// sign in. The Authenticator must accept the provider's ID tokens.
+	OIDC *OIDCSettings
 	// Logger defaults to slog.Default().
 	Logger *slog.Logger
+}
+
+// OIDCSettings are the public sign-in settings of an OpenID Connect provider.
+type OIDCSettings struct {
+	Issuer   string   `json:"issuer"`
+	ClientID string   `json:"clientId"`
+	Scopes   []string `json:"scopes"`
+}
+
+// WellKnownPath serves the settings clients need before signing in. It is outside
+// /api/v1/, which belongs to the relay.
+const WellKnownPath = "/.well-known/remote-tunnel"
+
+// wellKnown is the document at WellKnownPath. Clients ignore fields they do not know,
+// so more server features can be described here later.
+type wellKnown struct {
+	OIDC *OIDCSettings `json:"oidc,omitempty"`
 }
 
 // Server is the assembled tunnel server.
@@ -63,6 +84,13 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
+	}
+	if cfg.OIDC != nil && (cfg.OIDC.Issuer == "" || cfg.OIDC.ClientID == "") {
+		return nil, errors.New("server: Config.OIDC needs an issuer and a client ID")
+	}
+	discovery, err := json.Marshal(wellKnown{OIDC: cfg.OIDC})
+	if err != nil {
+		return nil, err
 	}
 	signer, err := token.NewSigner(cfg.SigningKey, strings.TrimRight(cfg.PublicURL, "/"))
 	if err != nil {
@@ -98,6 +126,11 @@ func New(cfg Config) (*Server, error) {
 	mux.Handle("/api/v1/", tunnelRelay.Handler())
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("ok\n"))
+	})
+	mux.HandleFunc("GET "+WellKnownPath, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-cache")
+		_, _ = w.Write(discovery)
 	})
 	return &Server{handler: mux, relay: tunnelRelay}, nil
 }

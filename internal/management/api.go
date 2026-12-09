@@ -188,7 +188,9 @@ var (
 
 // caller is who makes a request: a user, or the holder of a tunnel access token.
 type caller struct {
-	user   string
+	user string
+	// groups are the user's groups, AuthenticatedGroup among them.
+	groups []string
 	claims *token.Claims
 }
 
@@ -237,10 +239,14 @@ func (a *API) identify(r *http.Request) (caller, *apiError) {
 		}
 		return caller{}, unauthorized
 	}
-	if user == "" {
+	if user.Name == "" {
 		return caller{}, unauthorized
 	}
-	return caller{user: user}, nil
+	groups := slices.Clip(user.Groups)
+	if !slices.Contains(groups, AuthenticatedGroup) {
+		groups = append(groups, AuthenticatedGroup)
+	}
+	return caller{user: user.Name, groups: groups}, nil
 }
 
 func (a *API) internal(err error) *apiError {
