@@ -21,7 +21,7 @@ devHostPath:
 server:
   # Base URL under which editors reach the server from outside the cluster: the
   # ingress host (https://tunnel.example.com) or a node address and the node port
-  # (http://192.0.2.10:30080). Required.
+  # (http://192.0.2.10:30080). Required. Workspace links (status.uri) name it.
   publicURL: ""
   # Hand each caller a relay URL built from the host name it used. Leave it on when
   # the server is reached under several names, as it is whenever editors come in

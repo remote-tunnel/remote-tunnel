@@ -24,8 +24,8 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -36,11 +36,6 @@ import (
 
 // tokenEnv holds the user token when no -token-file is given.
 const tokenEnv = "VSTUNNEL_TOKEN"
-
-// defaultServerURL is where VSCodium publishes its server builds. Since VSCodium 1.99 a
-// release is named by the editor version immediately followed by product.json's release
-// number, both of which the editor extension sends.
-const defaultServerURL = "https://github.com/VSCodium/vscodium/releases/download/${version}${release}/vscodium-reh-${os}-${arch}-${version}${release}.tar.gz"
 
 // childStopGrace is how long the command after "--" gets to exit after SIGTERM.
 const childStopGrace = 10 * time.Second
@@ -79,11 +74,13 @@ func run() (int, error) {
 		debug        = flag.Bool("debug", false, "enable debug logging")
 
 		vscode        = flag.Bool("vscode", false, "serve the VS Code CLI control protocol so editors can have VS Code Servers started on this host")
-		serverDir     = flag.String("vscode-server-dir", "", "where VS Code Servers are installed; defaults to ~/.vstunnel/servers")
-		serverURL     = flag.String("vscode-server-url", defaultServerURL, "URL template of the server archive; placeholders: ${commit} ${quality} ${version} ${release} ${os} ${arch}")
-		serverBinary  = flag.String("vscode-server-binary", "codium-server", "name of the server executable in the archive's bin directory")
-		acceptLicense = flag.Bool("accept-server-license-terms", false, "pass --accept-server-license-terms to servers; only after reading and accepting the license of the server being downloaded")
+		serverDir     = flag.String("vscode-server-dir", "", "where VS Code Servers are installed; defaults to the servers folder of each editor's server data folder, e.g. ~/.vscode-server/servers or ~/.cursor-server/servers")
+		serverURL     = flag.String("vscode-server-url", "", "URL template of the server archive for every editor, instead of each editor's own downloads; placeholders: ${commit} ${quality} ${version} ${release} ${ide_version} ${os} ${arch}")
+		serverBinary  = flag.String("vscode-server-binary", "", "name of the server executable in the archive's bin directory; required with -vscode-server-url")
+		serverDefault = flag.String("vscode-server-default", "vscodium", "server for editors that do not say which they are: one of "+strings.Join(agent.DistributionNames(), ", "))
+		licenses      licenseFlag
 	)
+	flag.Var(&licenses, "accept-server-license-terms", "comma-separated servers whose license you have read and accept: "+strings.Join(agent.LicensedDistributionNames(), ", ")+"; their servers are refused otherwise (VSCodium needs none). Without a value: the server of -vscode-server-url, and vscode")
 	flag.Func("port", "local TCP port to expose on 127.0.0.1; may be repeated", func(value string) error {
 		port, err := strconv.Atoi(value)
 		if err != nil || port < 1 || port > 65535 {
@@ -99,6 +96,10 @@ func run() (int, error) {
 		flag.PrintDefaults()
 	}
 	flag.Parse()
+	if err := checkCommand(os.Args[1:], flag.Args()); err != nil {
+		flag.Usage()
+		return 0, err
+	}
 	if *tunnelServer == "" {
 		flag.Usage()
 		return 0, errors.New("-server is required")
@@ -124,20 +125,21 @@ func run() (int, error) {
 
 	var servers agent.ServerLauncher
 	if *vscode {
-		dir := *serverDir
-		if dir == "" {
-			home, err := os.UserHomeDir()
-			if err != nil {
-				return 0, fmt.Errorf("finding the home directory for -vscode-server-dir: %w", err)
+		var home string
+		if *serverDir == "" {
+			if home, err = os.UserHomeDir(); err != nil {
+				return 0, fmt.Errorf("finding the home directory, where VS Code Servers are installed without -vscode-server-dir: %w", err)
 			}
-			dir = filepath.Join(home, ".vstunnel", "servers")
 		}
 		installer, err := agent.NewInstaller(agent.InstallerConfig{
-			Dir:           dir,
-			DownloadURL:   *serverURL,
-			Binary:        *serverBinary,
-			AcceptLicense: *acceptLicense,
-			Logger:        logger,
+			Home:           home,
+			Dir:            *serverDir,
+			DownloadURL:    *serverURL,
+			Binary:         *serverBinary,
+			AcceptLicense:  licenses.custom,
+			Default:        *serverDefault,
+			AcceptLicenses: licenses.names,
+			Logger:         logger,
 		})
 		if err != nil {
 			return 0, err
@@ -224,3 +226,39 @@ func defaultTunnelID() (string, error) {
 	}
 	return id, nil
 }
+
+// checkCommand makes sure the arguments left after the flags came after "--". Go's flag
+// package also stops at the first argument that is not a flag, which would turn a value
+// given after a space to a flag without one, as in "-accept-server-license-terms vscode",
+// into a command to run.
+func checkCommand(args, rest []string) error {
+	if len(rest) == 0 {
+		return nil
+	}
+	if dash := slices.Index(args, "--"); dash == -1 || len(args)-dash-1 != len(rest) {
+		return fmt.Errorf("unexpected argument %q: put a command to run after --, and give flag values with = (-accept-server-license-terms=vscode)", rest[0])
+	}
+	return nil
+}
+
+// licenseFlag is -accept-server-license-terms: a list of distributions, or, given
+// without a value as it was before there were several, the old meaning.
+type licenseFlag struct {
+	value  string
+	custom bool
+	names  []string
+}
+
+func (f *licenseFlag) String() string { return f.value }
+
+func (f *licenseFlag) Set(value string) error {
+	custom, names, err := agent.ParseLicenses(value)
+	if err != nil {
+		return err
+	}
+	f.value, f.custom, f.names = value, custom, names
+	return nil
+}
+
+// IsBoolFlag lets the flag be given without a value.
+func (f *licenseFlag) IsBoolFlag() bool { return true }

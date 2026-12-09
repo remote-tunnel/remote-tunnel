@@ -117,15 +117,19 @@ up() {
 	for role in "${ROLES[@]}"; do
 		kube apply -f - < "$role"
 	done
+	# dev-pod used to be a bare Pod; it would serve the tunnel next to the Deployment's.
+	if [[ -z "$(kube -n "$NAMESPACE" get pod dev-pod --ignore-not-found -o jsonpath='{.metadata.ownerReferences}')" ]]; then
+		kube -n "$NAMESPACE" delete pod dev-pod --ignore-not-found --wait=true
+	fi
 	kube apply -f - < "$MANIFEST"
 	# Pick up new binaries on a re-run.
-	kube -n "$NAMESPACE" rollout restart deployment/tunnel-server deployment/tunnel-operator
+	kube -n "$NAMESPACE" rollout restart deployment/tunnel-server deployment/tunnel-operator deployment/dev-pod
 	ok
 
 	step "wait for the server, the operator, the dev pod and workspace $WORKSPACE"
 	kube -n "$NAMESPACE" rollout status deployment/tunnel-server --timeout=180s
 	kube -n "$NAMESPACE" rollout status deployment/tunnel-operator --timeout=180s
-	kube -n "$NAMESPACE" wait --for=condition=Ready pod/dev-pod --timeout=180s
+	kube -n "$NAMESPACE" rollout status deployment/dev-pod --timeout=180s
 	# The first start pulls the workspace image.
 	kube -n "$NAMESPACE" wait --for=condition=Ready "workspace/$WORKSPACE" --timeout=600s
 	ok
@@ -153,7 +157,7 @@ status() {
 	echo "--- operator log"
 	kube -n "$NAMESPACE" logs deployment/tunnel-operator --tail=20
 	echo "--- dev-pod log"
-	kube -n "$NAMESPACE" logs dev-pod --tail=30
+	kube -n "$NAMESPACE" logs deployment/dev-pod --tail=30
 }
 
 down() {

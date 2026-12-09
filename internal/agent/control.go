@@ -145,6 +145,8 @@ func (s *controlSession) serve(ctx context.Context, params controlproto.ServePar
 		Quality:         params.Quality,
 		Version:         params.Version,
 		Release:         params.Release,
+		ServerApp:       params.ServerApp,
+		IDEVersion:      params.IDEVersion,
 		ConnectionToken: token,
 		Log: func(line string) {
 			_ = s.conn.Notify(controlproto.MethodServerLog, controlproto.ServerLog{Line: line, Level: serverLogInfo})

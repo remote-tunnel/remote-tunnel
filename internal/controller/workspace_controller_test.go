@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"slices"
 	"strings"
@@ -200,7 +201,7 @@ func TestWorkspaceLifecycle(t *testing.T) {
 	}
 
 	status := f.status("alice-dev")
-	if status.Phase != v1alpha1.WorkspacePending || status.TunnelID != "alice-dev" || status.URI != "vscode-remote://vstunnel+alice-dev/workspace" || status.ObservedGeneration != 1 {
+	if status.Phase != v1alpha1.WorkspacePending || status.TunnelID != "alice-dev" || status.URI != ConnectURI("alice-dev", "") || status.ObservedGeneration != 1 {
 		t.Errorf("status after create: %+v", status)
 	}
 
@@ -251,7 +252,7 @@ func TestWorkspaceChangeReplacesPod(t *testing.T) {
 	ws.Spec.Image = "ghcr.io/acme/dev-go:1.28"
 	ws.Spec.Command = []string{"sleep"}
 	ws.Spec.Args = []string{"infinity"}
-	ws.Spec.VSCode = v1alpha1.WorkspaceVSCode{Server: v1alpha1.VSCodeServerVSCode, AcceptLicenseTerms: true}
+	ws.Spec.VSCode = v1alpha1.WorkspaceVSCode{Server: v1alpha1.VSCodeServerVSCode, AcceptLicenses: []string{"vscode", "antigravity"}}
 	if err := f.client.Update(context.Background(), ws); err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +271,7 @@ func TestWorkspaceChangeReplacesPod(t *testing.T) {
 	if !slices.Equal(args[len(args)-3:], []string{"--", "sleep", "infinity"}) {
 		t.Errorf("the command must follow --: %v", args)
 	}
-	for _, want := range []string{"-vscode-server-url=" + vscodeServerURL, "-vscode-server-binary=code-server", "-accept-server-license-terms"} {
+	for _, want := range []string{"-vscode-server-default=vscode", "-accept-server-license-terms=vscode,antigravity"} {
 		if !slices.Contains(args, want) {
 			t.Errorf("agent args %v lack %s", args, want)
 		}
@@ -429,5 +430,19 @@ func TestWorkspaceResizeRefused(t *testing.T) {
 	}
 	if meta.FindStatusCondition(f.status("alice-dev").Conditions, v1alpha1.WorkspaceConditionStorageResized) != nil {
 		t.Error("StorageResized must go away once the claim has grown")
+	}
+}
+
+func TestConnectURI(t *testing.T) {
+	if got, want := ConnectURI("alice-dev", ""), "vscode-remote://vstunnel+alice-dev/workspace"; got != want {
+		t.Errorf("without a public URL: got %q, want %q", got, want)
+	}
+	// The extension's tests decode the same value (src/test/authority.test.ts).
+	details := hex.EncodeToString([]byte(`{"server":"https://tunnel.example.com"}`))
+	want := "vscode-remote://vstunnel+alice-dev." + details + "/workspace"
+	for _, publicURL := range []string{"https://tunnel.example.com", "https://tunnel.example.com/"} {
+		if got := ConnectURI("alice-dev", publicURL); got != want {
+			t.Errorf("ConnectURI(%q): got %q, want %q", publicURL, got, want)
+		}
 	}
 }

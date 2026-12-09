@@ -176,6 +176,8 @@ spec:
           command: ["/opt/vstunnel/bin/tunnel-operator"]
           args:
             - -server-url=http://tunnel-server.vstunnel.svc:8080
+            # The address of scripts/k8s-dev.sh's port forward, which editors use.
+            - -public-url=http://127.0.0.1:18080
             - -agent-image=docker.io/library/debian:bookworm-slim
             - -agent-command=/opt/vstunnel/bin/tunnel-agent
             - -agent-host-path=/opt/vstunnel/bin
@@ -218,9 +220,11 @@ spec:
   storage:
     size: 5Gi
   vscode:
-    # Microsoft's VS Code Server, matching the official VS Code editor.
+    # Each editor gets its own server; Microsoft's VS Code Server is the default for
+    # editors that do not say which they are. Add cursor or antigravity to
+    # acceptLicenses after reading their license to let those editors in.
     server: vscode
-    acceptLicenseTerms: true
+    acceptLicenses: [vscode, antigravity]
   resources:
     requests: { cpu: 100m, memory: 256Mi }
     limits: { memory: 2Gi }
@@ -246,57 +250,70 @@ spec:
     serviceAccount: dev-agent
 ---
 # A development pod with the agent in it. Editors connect to it through the tunnel and
-# the agent starts a VS Code Server inside the pod.
-apiVersion: v1
-kind: Pod
+# the agent starts a VS Code Server inside the pod. A Deployment, so that changing its
+# arguments replaces the pod; Recreate, so that one agent at a time serves the tunnel.
+apiVersion: apps/v1
+kind: Deployment
 metadata:
   name: dev-pod
   namespace: vstunnel
   labels:
     app: dev-pod
 spec:
-  serviceAccountName: dev-agent
-  containers:
-    - name: agent
-      image: docker.io/library/debian:bookworm-slim
-      workingDir: /workspace
-      command: ["/opt/vstunnel/bin/tunnel-agent"]
-      args:
-        - -server=http://tunnel-server.vstunnel.svc:8080
-        - -tunnel=k8s-dev-pod
-        - -managed
-        - -token-file=/var/run/secrets/remote-tunnel/token
-        - -vscode
-        - -vscode-server-dir=/root/.vstunnel/servers
-        # Microsoft's VS Code Server, matching the official VS Code editor.
-        - -vscode-server-url=https://update.code.visualstudio.com/commit:${commit}/server-${os}-${arch}/${quality}
-        - -vscode-server-binary=code-server
-        - -accept-server-license-terms
-      resources:
-        requests: { cpu: 100m, memory: 256Mi }
-        limits: { memory: 2Gi }
-      volumeMounts:
-        - { name: bin, mountPath: /opt/vstunnel/bin, readOnly: true }
-        - { name: tunnel-token, mountPath: /var/run/secrets/remote-tunnel, readOnly: true }
-        # The slim image has no CA bundle; borrow the node's for HTTPS downloads.
-        - { name: ca-certs, mountPath: /etc/ssl/certs, readOnly: true }
-        - { name: workspace, mountPath: /workspace }
-        - { name: servers, mountPath: /root/.vstunnel }
-  volumes:
-    - name: bin
-      hostPath: { path: /opt/vstunnel/bin, type: Directory }
-    # A short-lived token for the tunnel server only; the kubelet rotates it and the
-    # agent rereads it before every request.
-    - name: tunnel-token
-      projected:
-        sources:
-          - serviceAccountToken:
-              audience: remote-tunnel
-              expirationSeconds: 3600
-              path: token
-    - name: ca-certs
-      hostPath: { path: /etc/ssl/certs, type: Directory }
-    - name: workspace
-      emptyDir: {}
-    - name: servers
-      emptyDir: {}
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: dev-pod
+  template:
+    metadata:
+      labels:
+        app: dev-pod
+    spec:
+      serviceAccountName: dev-agent
+      containers:
+        - name: agent
+          image: docker.io/library/debian:bookworm-slim
+          workingDir: /workspace
+          command: ["/opt/vstunnel/bin/tunnel-agent"]
+          args:
+            - -server=http://tunnel-server.vstunnel.svc:8080
+            - -tunnel=k8s-dev-pod
+            - -managed
+            - -token-file=/var/run/secrets/remote-tunnel/token
+            - -vscode
+            # Each editor gets its own server; Microsoft's VS Code Server is the default
+            # for editors that do not say which they are. Servers that are not free
+            # software start only when their license is listed here.
+            - -vscode-server-default=vscode
+            - -accept-server-license-terms=vscode
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 2Gi }
+          volumeMounts:
+            - { name: bin, mountPath: /opt/vstunnel/bin, readOnly: true }
+            - { name: tunnel-token, mountPath: /var/run/secrets/remote-tunnel, readOnly: true }
+            # The slim image has no CA bundle; borrow the node's for HTTPS downloads.
+            - { name: ca-certs, mountPath: /etc/ssl/certs, readOnly: true }
+            - { name: workspace, mountPath: /workspace }
+            # The servers, their data and extensions: ~/.vscode-server.
+            - { name: servers, mountPath: /root/.vscode-server }
+      volumes:
+        - name: bin
+          hostPath: { path: /opt/vstunnel/bin, type: Directory }
+        # A short-lived token for the tunnel server only; the kubelet rotates it and the
+        # agent rereads it before every request.
+        - name: tunnel-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: remote-tunnel
+                  expirationSeconds: 3600
+                  path: token
+        - name: ca-certs
+          hostPath: { path: /etc/ssl/certs, type: Directory }
+        - name: workspace
+          emptyDir: {}
+        - name: servers
+          emptyDir: {}

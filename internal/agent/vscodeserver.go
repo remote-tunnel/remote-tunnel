@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +36,12 @@ type ServerRequest struct {
 	// download URLs are keyed by version rather than commit.
 	Version string
 	Release string
+	// ServerApp is the editor's serverApplicationName, which picks the distribution;
+	// empty selects the installer's default.
+	ServerApp string
+	// IDEVersion is the editor's own version where it differs from the VS Code version
+	// it is based on (Antigravity IDE's ideVersion).
+	IDEVersion string
 	// ConnectionToken is the token the server must require from connections.
 	ConnectionToken string
 	// Log, if set, receives progress lines.
@@ -60,22 +67,34 @@ var (
 	commitPattern  = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	qualityPattern = regexp.MustCompile(`^[a-z]{1,20}$`)
 	versionPattern = regexp.MustCompile(`^[0-9A-Za-z.]{0,40}$`)
+	appPattern     = regexp.MustCompile(`^[a-z0-9-]{0,64}$`)
 )
 
-// InstallerConfig configures an Installer.
+// InstallerConfig configures an Installer. By default the editor that connects picks
+// the server from Distributions; DownloadURL and Binary instead name one server for
+// every editor.
 type InstallerConfig struct {
-	// Dir is where servers are installed. Required.
+	// Home is the home directory, under whose distribution folders (~/.vscode-server
+	// and so on) servers are installed. Required unless Dir is set.
+	Home string
+	// Dir, if set, is where servers are installed instead: directly with DownloadURL,
+	// otherwise in a subfolder per distribution.
 	Dir string
-	// DownloadURL is the URL template of the server archive (tar.gz or zip). Required.
-	// Placeholders: ${commit}, ${quality}, ${version}, ${release}, ${os} (linux or
-	// darwin) and ${arch} (x64 or arm64).
+	// DownloadURL, if set, is the URL template of the server archive (tar.gz or zip)
+	// for every editor, with the placeholders of Distribution.DownloadURLs.
 	DownloadURL string
 	// Binary is the name of the server executable in the archive's bin directory, for
-	// example "codium-server". Required.
+	// example "codium-server". Required with DownloadURL.
 	Binary string
-	// AcceptLicense passes --accept-server-license-terms to the server. Set it only
-	// after reading and accepting the license of the server being downloaded.
+	// AcceptLicense passes --accept-server-license-terms to the server named by
+	// DownloadURL. Set it only after reading and accepting that server's license.
 	AcceptLicense bool
+	// Default names the distribution for editors that do not name theirs; empty
+	// selects "vscodium".
+	Default string
+	// AcceptLicenses names the distributions whose license was read and accepted.
+	// The agent refuses to start the server of another distribution that has one.
+	AcceptLicenses []string
 	// StartTimeout bounds how long a started server may take to listen. Zero selects a
 	// default.
 	StartTimeout time.Duration
@@ -89,8 +108,9 @@ type InstallerConfig struct {
 // processes that outlive the agent. A server started with --enable-remote-auto-shutdown
 // exits by itself once its clients are gone, so the agent never kills one.
 type Installer struct {
-	cfg InstallerConfig
-	log *slog.Logger
+	cfg   InstallerConfig
+	log   *slog.Logger
+	dists []Distribution // Distributions, but for tests
 
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex // one per build, so concurrent requests install once
@@ -98,11 +118,24 @@ type Installer struct {
 
 // NewInstaller returns an Installer.
 func NewInstaller(cfg InstallerConfig) (*Installer, error) {
-	if cfg.Dir == "" || cfg.DownloadURL == "" || cfg.Binary == "" {
-		return nil, errors.New("agent: the server directory, download URL and binary name are required")
+	if cfg.Dir == "" && cfg.Home == "" {
+		return nil, errors.New("agent: a home directory or a server directory is required")
 	}
-	if cfg.Binary != filepath.Base(cfg.Binary) {
+	if (cfg.DownloadURL == "") != (cfg.Binary == "") {
+		return nil, errors.New("agent: a server download URL and binary name go together")
+	}
+	if cfg.Binary != "" && cfg.Binary != filepath.Base(cfg.Binary) {
 		return nil, fmt.Errorf("agent: the server binary must be a file name, got %q", cfg.Binary)
+	}
+	if cfg.Default == "" {
+		cfg.Default = "vscodium"
+	}
+	def, ok := distributionByName(Distributions, cfg.Default)
+	if !ok {
+		return nil, fmt.Errorf("agent: unknown default server distribution %q; one of %s", cfg.Default, strings.Join(DistributionNames(), ", "))
+	}
+	if def.License && cfg.DownloadURL == "" && !slices.Contains(cfg.AcceptLicenses, def.Name) {
+		return nil, fmt.Errorf("agent: the default server %s is not free software: accept its license with -accept-server-license-terms=%s after reading it, or pick another default", def.Name, def.Name)
 	}
 	if runtime.GOOS == "windows" {
 		return nil, errors.New("agent: launching VS Code Servers is not supported on Windows")
@@ -116,7 +149,7 @@ func NewInstaller(cfg InstallerConfig) (*Installer, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
-	return &Installer{cfg: cfg, log: cfg.Logger, locks: make(map[string]*sync.Mutex)}, nil
+	return &Installer{cfg: cfg, log: cfg.Logger, dists: Distributions, locks: make(map[string]*sync.Mutex)}, nil
 }
 
 // runningRecord is persisted next to an installed server so that a restarted agent
@@ -135,8 +168,15 @@ func (i *Installer) Ensure(ctx context.Context, request ServerRequest) (string, 
 	if !qualityPattern.MatchString(request.Quality) {
 		return "", fmt.Errorf("invalid quality %q", request.Quality)
 	}
-	if !versionPattern.MatchString(request.Version) || !versionPattern.MatchString(request.Release) {
+	if !versionPattern.MatchString(request.Version) || !versionPattern.MatchString(request.Release) || !versionPattern.MatchString(request.IDEVersion) {
 		return "", errors.New("invalid version or release")
+	}
+	if !appPattern.MatchString(request.ServerApp) {
+		return "", fmt.Errorf("invalid server application name %q", request.ServerApp)
+	}
+	dist, err := i.distribution(request)
+	if err != nil {
+		return "", err
 	}
 	if request.ConnectionToken == "" {
 		return "", errors.New("a connection token is required")
@@ -150,11 +190,11 @@ func (i *Installer) Ensure(ctx context.Context, request ServerRequest) (string, 
 	}
 
 	key := request.Quality + "-" + request.Commit
-	lock := i.lockFor(key)
+	lock := i.lockFor(dist.ServerApp + "/" + key)
 	lock.Lock()
 	defer lock.Unlock()
 
-	installDir := filepath.Join(i.cfg.Dir, key)
+	installDir := filepath.Join(i.serversDir(dist), key)
 	recordPath := filepath.Join(installDir, "running.json")
 	if record, ok := readRecord(recordPath); ok && socketAlive(record.Socket) {
 		running, err := os.ReadFile(record.TokenFile)
@@ -165,15 +205,15 @@ func (i *Installer) Ensure(ctx context.Context, request ServerRequest) (string, 
 	}
 
 	serverDir := filepath.Join(installDir, "server")
-	binary := filepath.Join(serverDir, "bin", i.cfg.Binary)
+	binary := filepath.Join(serverDir, "bin", dist.Binary)
 	if _, err := os.Stat(binary); err != nil {
 		logf("Downloading VS Code Server %s", request.Commit)
-		if err := i.install(ctx, request, installDir, serverDir, logf); err != nil {
+		if err := i.install(ctx, request, dist, installDir, serverDir, logf); err != nil {
 			return "", fmt.Errorf("installing the server: %w", err)
 		}
 	}
 	logf("Starting VS Code Server")
-	record, err := i.start(ctx, request, installDir, binary)
+	record, err := i.start(ctx, request, installDir, binary, dist.License || i.cfg.AcceptLicense && dist.Name == customDistribution)
 	if err != nil {
 		return "", fmt.Errorf("starting the server: %w", err)
 	}
@@ -225,25 +265,72 @@ func randomName(prefix string) (string, error) {
 	return prefix + hex.EncodeToString(b[:]), nil
 }
 
-func (i *Installer) downloadURL(request ServerRequest) string {
+// customDistribution names the server given by InstallerConfig.DownloadURL.
+const customDistribution = "custom"
+
+// distribution picks the server for a request.
+func (i *Installer) distribution(request ServerRequest) (Distribution, error) {
+	if i.cfg.DownloadURL != "" {
+		return Distribution{
+			Name: customDistribution, ServerApp: customDistribution, DataFolder: ".vscode-server",
+			DownloadURLs: []string{i.cfg.DownloadURL}, Binary: i.cfg.Binary,
+		}, nil
+	}
+	var dist Distribution
+	if request.ServerApp == "" {
+		dist, _ = distributionByName(i.dists, i.cfg.Default)
+	} else {
+		var ok bool
+		if dist, ok = distributionByServerApp(i.dists, request.ServerApp); !ok {
+			return Distribution{}, fmt.Errorf("this host does not know where to download %s builds; start its agent with -vscode-server-url and -vscode-server-binary", request.ServerApp)
+		}
+	}
+	if dist.License && !slices.Contains(i.cfg.AcceptLicenses, dist.Name) {
+		return Distribution{}, fmt.Errorf("%s is not free software, and its license has not been accepted on this host: after reading it, start the agent with -accept-server-license-terms=%s (for a Workspace, list %s in spec.vscode.acceptLicenses)", dist.ServerApp, dist.Name, dist.Name)
+	}
+	for _, url := range dist.DownloadURLs {
+		if strings.Contains(url, "${ide_version}") && request.IDEVersion == "" {
+			return Distribution{}, fmt.Errorf("the editor did not report its IDE version, which %s downloads need; update the editor extension", dist.ServerApp)
+		}
+	}
+	return dist, nil
+}
+
+// serversDir is where the servers of a distribution are installed.
+func (i *Installer) serversDir(dist Distribution) string {
+	switch {
+	case i.cfg.Dir != "" && dist.Name == customDistribution:
+		return i.cfg.Dir
+	case i.cfg.Dir != "":
+		return filepath.Join(i.cfg.Dir, dist.ServerApp)
+	default:
+		return filepath.Join(i.cfg.Home, dist.DataFolder, "servers")
+	}
+}
+
+func downloadURL(template string, dist Distribution, request ServerRequest) string {
 	arch := runtime.GOARCH
 	if arch == "amd64" {
 		arch = "x64"
+	}
+	if renamed, ok := dist.Arch[arch]; ok {
+		arch = renamed
 	}
 	return strings.NewReplacer(
 		"${commit}", request.Commit,
 		"${quality}", request.Quality,
 		"${version}", request.Version,
 		"${release}", request.Release,
+		"${ide_version}", request.IDEVersion,
 		"${os}", runtime.GOOS,
 		"${arch}", arch,
-	).Replace(i.cfg.DownloadURL)
+	).Replace(template)
 }
 
 // install downloads the archive and unpacks it into serverDir. It unpacks into a
 // temporary directory first and renames it into place, so an interrupted installation
 // is never mistaken for a complete one.
-func (i *Installer) install(ctx context.Context, request ServerRequest, installDir, serverDir string, logf func(string, ...any)) error {
+func (i *Installer) install(ctx context.Context, request ServerRequest, dist Distribution, installDir, serverDir string, logf func(string, ...any)) error {
 	if err := os.MkdirAll(installDir, 0o700); err != nil {
 		return fmt.Errorf("creating the install directory: %w", err)
 	}
@@ -254,26 +341,17 @@ func (i *Installer) install(ctx context.Context, request ServerRequest, installD
 	defer os.Remove(archive.Name())
 	defer archive.Close()
 
-	url := i.downloadURL(request)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return fmt.Errorf("building the request for %s: %w", url, err)
-	}
-	resp, err := i.cfg.HTTPClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("downloading %s: %w", url, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("downloading %s: status %d", url, resp.StatusCode)
-	}
-	body := &progressReader{reader: resp.Body, total: resp.ContentLength, logf: logf, last: time.Now()}
-	size, err := io.Copy(archive, io.LimitReader(body, maxArchiveSize+1))
-	if err != nil {
-		return fmt.Errorf("downloading %s: %w", url, err)
-	}
-	if size > maxArchiveSize {
-		return fmt.Errorf("the archive at %s is larger than %d bytes", url, maxArchiveSize)
+	var url string
+	var size int64
+	for n, template := range dist.DownloadURLs {
+		url = downloadURL(template, dist, request)
+		if size, err = i.download(ctx, url, archive, logf); err == nil {
+			break
+		}
+		if ctx.Err() != nil || n == len(dist.DownloadURLs)-1 {
+			return err
+		}
+		logf("Download failed (%v), trying the next mirror", err)
 	}
 
 	unpacked, err := os.MkdirTemp(installDir, "unpack-*")
@@ -287,14 +365,14 @@ func (i *Installer) install(ctx context.Context, request ServerRequest, installD
 
 	// The server is either at the root of the archive or in its single top-level folder.
 	root := unpacked
-	if _, err := os.Stat(filepath.Join(root, "bin", i.cfg.Binary)); err != nil {
+	if _, err := os.Stat(filepath.Join(root, "bin", dist.Binary)); err != nil {
 		entries, readErr := os.ReadDir(unpacked)
 		if readErr != nil || len(entries) != 1 || !entries[0].IsDir() {
-			return fmt.Errorf("the archive does not contain bin/%s", i.cfg.Binary)
+			return fmt.Errorf("the archive does not contain bin/%s", dist.Binary)
 		}
 		root = filepath.Join(unpacked, entries[0].Name())
-		if _, err := os.Stat(filepath.Join(root, "bin", i.cfg.Binary)); err != nil {
-			return fmt.Errorf("the archive does not contain bin/%s", i.cfg.Binary)
+		if _, err := os.Stat(filepath.Join(root, "bin", dist.Binary)); err != nil {
+			return fmt.Errorf("the archive does not contain bin/%s", dist.Binary)
 		}
 	}
 	if err := os.RemoveAll(serverDir); err != nil {
@@ -306,8 +384,40 @@ func (i *Installer) install(ctx context.Context, request ServerRequest, installD
 	return nil
 }
 
+// download writes the archive at url into archive, replacing what an earlier attempt
+// left there, and returns its size.
+func (i *Installer) download(ctx context.Context, url string, archive *os.File, logf func(string, ...any)) (int64, error) {
+	if err := archive.Truncate(0); err != nil {
+		return 0, err
+	}
+	if _, err := archive.Seek(0, io.SeekStart); err != nil {
+		return 0, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return 0, fmt.Errorf("building the request for %s: %w", url, err)
+	}
+	resp, err := i.cfg.HTTPClient.Do(req)
+	if err != nil {
+		return 0, fmt.Errorf("downloading %s: %w", url, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0, fmt.Errorf("downloading %s: status %d", url, resp.StatusCode)
+	}
+	body := &progressReader{reader: resp.Body, total: resp.ContentLength, logf: logf, last: time.Now()}
+	size, err := io.Copy(archive, io.LimitReader(body, maxArchiveSize+1))
+	if err != nil {
+		return 0, fmt.Errorf("downloading %s: %w", url, err)
+	}
+	if size > maxArchiveSize {
+		return 0, fmt.Errorf("the archive at %s is larger than %d bytes", url, maxArchiveSize)
+	}
+	return size, nil
+}
+
 // progressInterval is how often download progress is reported.
-const progressInterval = 5 * time.Second
+const progressInterval = 2 * time.Second
 
 // progressReader reports download progress, so a client waiting for a large server
 // sees that something is happening.
@@ -325,7 +435,7 @@ func (p *progressReader) Read(b []byte) (int, error) {
 	if time.Since(p.last) >= progressInterval {
 		p.last = time.Now()
 		if p.total > 0 {
-			p.logf("Downloaded %d of %d MB", p.read>>20, p.total>>20)
+			p.logf("Downloaded %d of %d MB (%d%%)", p.read>>20, p.total>>20, p.read*100/p.total)
 		} else {
 			p.logf("Downloaded %d MB", p.read>>20)
 		}
@@ -492,7 +602,7 @@ func withZipEntry(entry *zip.File, use func(io.Reader) error) error {
 }
 
 // start launches the server and waits until it accepts connections on its socket.
-func (i *Installer) start(ctx context.Context, request ServerRequest, installDir, binary string) (runningRecord, error) {
+func (i *Installer) start(ctx context.Context, request ServerRequest, installDir, binary string, acceptLicense bool) (runningRecord, error) {
 	// A unix socket path is limited to about a hundred bytes, so it goes in the
 	// temporary directory rather than under the install directory.
 	socketName, err := randomName("vst-")
@@ -527,7 +637,7 @@ func (i *Installer) start(ctx context.Context, request ServerRequest, installDir
 		"--socket-path=" + socket,
 		"--connection-token-file=" + tokenFile,
 	}
-	if i.cfg.AcceptLicense {
+	if acceptLicense {
 		args = append(args, "--accept-server-license-terms")
 	}
 	cmd := exec.Command(binary, args...)

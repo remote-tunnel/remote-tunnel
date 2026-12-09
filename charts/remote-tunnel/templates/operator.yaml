@@ -65,6 +65,7 @@ spec:
           command: [{{ include "remote-tunnel.command" (dict "ctx" . "binary" "tunnel-operator") | quote }}]
           args:
             - -server-url={{ include "remote-tunnel.inClusterServerURL" . }}
+            - -public-url={{ .Values.server.publicURL }}
             - -token-audience={{ .Values.server.auth.tokenReview.audience }}
             {{- if .Values.devHostPath.enabled }}
             - -agent-image={{ .Values.devHostPath.image }}

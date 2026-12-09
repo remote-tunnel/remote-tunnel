@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"strings"
 
@@ -37,6 +38,7 @@ func run() error {
 	var (
 		namespace     = flag.String("namespace", "", "namespace of the Workspaces, which must be the tunnel server's; defaults to the operator pod's namespace")
 		serverURL     = flag.String("server-url", "", "base URL of the tunnel server as seen from workspace pods, e.g. http://tunnel-server.remote-tunnel.svc:8080 (required)")
+		publicURL     = flag.String("public-url", "", "base URL under which editors reach the tunnel server, e.g. https://tunnel.example.com; when set, each Workspace's status.uri names it")
 		agentImage    = flag.String("agent-image", "", "image holding the tunnel agent, which an init container copies into each workspace pod (required)")
 		agentCommand  = flag.String("agent-command", "/tunnel-agent", "path of the tunnel agent in -agent-image")
 		agentHostPath = flag.String("agent-host-path", "", "for development clusters without an agent image: a node directory mounted read-only into the init container at the same path; point -agent-command into it")
@@ -50,6 +52,11 @@ func run() error {
 	if *serverURL == "" || *agentImage == "" {
 		flag.Usage()
 		return errors.New("-server-url and -agent-image are required")
+	}
+	if *publicURL != "" {
+		if err := checkPublicURL(*publicURL); err != nil {
+			return err
+		}
 	}
 
 	level := slog.LevelInfo
@@ -91,8 +98,9 @@ func run() error {
 		return fmt.Errorf("creating the controller manager: %w", err)
 	}
 	reconciler := &controller.WorkspaceReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
+		Client:    mgr.GetClient(),
+		Scheme:    mgr.GetScheme(),
+		PublicURL: *publicURL,
 		Agent: controller.AgentConfig{
 			ServerURL:     *serverURL,
 			Image:         *agentImage,
@@ -114,6 +122,21 @@ func run() error {
 	logger.Info("tunnel operator starting", "namespace", *namespace, "server-url", *serverURL, "agent-image", *agentImage)
 	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
 		return fmt.Errorf("running the controller manager: %w", err)
+	}
+	return nil
+}
+
+// checkPublicURL accepts what the editor extension accepts as a server URL in a link.
+func checkPublicURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("-public-url: %w", err)
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("-public-url %q: want an http or https URL with a host", raw)
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("-public-url %q: no credentials, query or fragment allowed", raw)
 	}
 	return nil
 }
