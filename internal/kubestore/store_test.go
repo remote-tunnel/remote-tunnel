@@ -15,11 +15,14 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/uuid"
+	toolscache "k8s.io/client-go/tools/cache"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache/informertest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -339,16 +342,114 @@ func TestManagementAPIOnKubernetesStore(t *testing.T) {
 
 func TestWatchDeletions(t *testing.T) {
 	informers := &informertest.FakeInformers{Scheme: testScheme(t)}
-	deleted := make(chan string, 2)
-	if err := WatchDeletions(context.Background(), informers, func(id string) { deleted <- id }); err != nil {
+	type deletion struct{ id, instance string }
+	deleted := make(chan deletion, 2)
+	if err := WatchDeletions(context.Background(), informers, func(id, instance string) { deleted <- deletion{id, instance} }); err != nil {
 		t.Fatal(err)
 	}
 	informer, err := informers.FakeInformerFor(context.Background(), &v1alpha1.Tunnel{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	informer.Delete(&v1alpha1.Tunnel{ObjectMeta: metav1.ObjectMeta{Name: "gone", Namespace: namespace}})
-	if got := <-deleted; got != "gone" {
-		t.Errorf("onDeleted got %q", got)
+	informer.Delete(&v1alpha1.Tunnel{ObjectMeta: metav1.ObjectMeta{Name: "gone", Namespace: namespace, UID: "uid-1"}})
+	if got := <-deleted; got != (deletion{"gone", "uid-1"}) {
+		t.Errorf("onDeleted got %+v", got)
+	}
+	// A deletion missed while the watch was down arrives as a tombstone.
+	tunnel, ok := deletedTunnel(toolscache.DeletedFinalStateUnknown{
+		Key: namespace + "/missed",
+		Obj: &v1alpha1.Tunnel{ObjectMeta: metav1.ObjectMeta{Name: "missed", Namespace: namespace, UID: "uid-2"}},
+	})
+	if !ok || tunnel.Name != "missed" || tunnel.UID != "uid-2" {
+		t.Errorf("deletedTunnel of a tombstone = %+v, %v", tunnel, ok)
+	}
+	if _, ok := deletedTunnel(toolscache.DeletedFinalStateUnknown{Key: "x"}); ok {
+		t.Error("an empty tombstone must be ignored")
+	}
+}
+
+// fakeHosts is a HostState with a fixed answer.
+type fakeHosts map[string]string
+
+func (h fakeHosts) HostInstance(tunnelID string) (string, bool) {
+	instance, ok := h[tunnelID]
+	return instance, ok
+}
+
+func TestHostStatusReconciler(t *testing.T) {
+	c := newFakeClient(t, interceptor.Funcs{})
+	store := newTestStore(t, c)
+	ctx := context.Background()
+	created, err := store.Create(ctx, management.Tunnel{ID: "alice-dev", Owner: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hosts := fakeHosts{}
+	r := NewHostStatusReconciler(c, hosts, namespace)
+	reconcile := func() metav1.ConditionStatus {
+		t.Helper()
+		result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Namespace: namespace, Name: "alice-dev"}})
+		if err != nil || result.RequeueAfter != hostStatusResync {
+			t.Fatalf("Reconcile = %+v, %v", result, err)
+		}
+		condition := meta.FindStatusCondition(getObject(t, c, "alice-dev").Status.Conditions, v1alpha1.TunnelConditionHostConnected)
+		if condition == nil {
+			t.Fatal("no HostConnected condition")
+		}
+		return condition.Status
+	}
+
+	if got := reconcile(); got != metav1.ConditionFalse {
+		t.Errorf("no host: %s", got)
+	}
+	// A host admitted for an earlier Tunnel with the same name does not count.
+	hosts["alice-dev"] = "an-earlier-uid"
+	if got := reconcile(); got != metav1.ConditionFalse {
+		t.Errorf("host of another instance: %s", got)
+	}
+	hosts["alice-dev"] = created.Instance
+	if got := reconcile(); got != metav1.ConditionTrue {
+		t.Errorf("host connected: %s", got)
+	}
+
+	// The management API's endpoint writes keep the condition.
+	if _, err := store.Update(ctx, "alice-dev", func(tunnel *management.Tunnel) error {
+		tunnel.Endpoints = map[string]management.Endpoint{"e": {ID: "e", HostID: "h", ConnectionMode: "TunnelRelay"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if obj := getObject(t, c, "alice-dev"); len(obj.Status.Endpoints) != 1 || !meta.IsStatusConditionTrue(obj.Status.Conditions, v1alpha1.TunnelConditionHostConnected) {
+		t.Errorf("status after an endpoint update: %+v", obj.Status)
+	}
+
+	delete(hosts, "alice-dev")
+	if got := reconcile(); got != metav1.ConditionFalse {
+		t.Errorf("host gone: %s", got)
+	}
+	// A deleted Tunnel is not an error.
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Namespace: namespace, Name: "nope"}}); err != nil {
+		t.Errorf("Reconcile of a missing Tunnel: %v", err)
+	}
+	// HostChanged never blocks, even with nobody reading the queue.
+	for range hostChangeBuffer + 10 {
+		r.HostChanged("alice-dev")
+	}
+}
+
+// A status write that loses a race is retried soon, without an error.
+func TestHostStatusConflict(t *testing.T) {
+	c := newFakeClient(t, interceptor.Funcs{
+		SubResourceUpdate: func(ctx context.Context, c client.Client, subResource string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+			return apierrors.NewConflict(schema.GroupResource{Group: v1alpha1.GroupVersion.Group, Resource: "tunnels"}, obj.GetName(), errors.New("stale"))
+		},
+	})
+	if _, err := newTestStore(t, c).Create(context.Background(), management.Tunnel{ID: "alice-dev", Owner: "alice"}); err != nil {
+		t.Fatal(err)
+	}
+	r := NewHostStatusReconciler(c, fakeHosts{}, namespace)
+	result, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKey{Namespace: namespace, Name: "alice-dev"}})
+	if err != nil || result.RequeueAfter != conflictRetry {
+		t.Errorf("Reconcile after a conflict = %+v, %v", result, err)
 	}
 }

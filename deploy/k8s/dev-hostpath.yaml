@@ -2,7 +2,8 @@
 # our own: the statically linked binaries are copied to /opt/vstunnel/bin on the node and
 # mounted into stock Debian containers.
 #
-# Apply the CRD (config/crd/bases) and the server's role (config/rbac/role.yaml) first.
+# Apply the CRDs (config/crd/bases) and the roles of the server (config/rbac/role.yaml)
+# and the operator (config/rbac/operator/role.yaml) first.
 #
 # It expects a Secret named vstunnel-secrets in the vstunnel namespace with the keys
 #   users.json     the users file of tunnel-server, for editors
@@ -55,7 +56,11 @@ metadata:
   name: tunnel-server
   namespace: vstunnel
 spec:
+  # Hosts connect to one server process, which alone reports them in the Tunnels'
+  # status: never run two at once, not even during a rollout.
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: tunnel-server
@@ -122,6 +127,103 @@ spec:
     - name: http
       port: 8080
       targetPort: http
+---
+# The operator turns Workspaces into development pods. Without an agent image, its init
+# containers copy the agent from the node's /opt/vstunnel/bin.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: tunnel-operator
+  namespace: vstunnel
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: tunnel-operator
+  namespace: vstunnel
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: tunnel-operator
+subjects:
+  - kind: ServiceAccount
+    name: tunnel-operator
+    namespace: vstunnel
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tunnel-operator
+  namespace: vstunnel
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: tunnel-operator
+  template:
+    metadata:
+      labels:
+        app: tunnel-operator
+    spec:
+      serviceAccountName: tunnel-operator
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+      containers:
+        - name: operator
+          image: docker.io/library/debian:bookworm-slim
+          command: ["/opt/vstunnel/bin/tunnel-operator"]
+          args:
+            - -server-url=http://tunnel-server.vstunnel.svc:8080
+            - -agent-image=docker.io/library/debian:bookworm-slim
+            - -agent-command=/opt/vstunnel/bin/tunnel-agent
+            - -agent-host-path=/opt/vstunnel/bin
+          ports:
+            - name: probes
+              containerPort: 8081
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: probes
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: probes
+          resources:
+            requests: { cpu: 50m, memory: 32Mi }
+            limits: { memory: 128Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: bin, mountPath: /opt/vstunnel/bin, readOnly: true }
+      volumes:
+        - name: bin
+          hostPath: { path: /opt/vstunnel/bin, type: Directory }
+---
+# A workspace for user "dev": the operator creates its pod, ServiceAccount, Tunnel and
+# claim. The image has the CA certificates the agent needs to download the server.
+apiVersion: remote-tunnel.github.io/v1alpha1
+kind: Workspace
+metadata:
+  name: k8s-dev-ws
+  namespace: vstunnel
+spec:
+  owner: dev
+  displayName: k8s dev workspace
+  image: docker.io/library/buildpack-deps:bookworm-curl
+  storage:
+    size: 5Gi
+  vscode:
+    # Microsoft's VS Code Server, matching the official VS Code editor.
+    server: vscode
+    acceptLicenseTerms: true
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { memory: 2Gi }
 ---
 # The development pod's identity. The Tunnel below names it as its host, so the agent
 # needs no user token: it authenticates with this ServiceAccount's projected token.

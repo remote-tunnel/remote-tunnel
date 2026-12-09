@@ -1,0 +1,51 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "remote-tunnel.server.name" . }}
+  labels:
+    {{- include "remote-tunnel.labels" (dict "ctx" . "component" "server") | nindent 4 }}
+---
+# The server keeps tunnels in Tunnel resources of this namespace. The rules are the
+# ones controller-gen generates from the server's RBAC markers.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "remote-tunnel.server.name" . }}
+  labels:
+    {{- include "remote-tunnel.labels" (dict "ctx" . "component" "server") | nindent 4 }}
+rules:
+  {{- (.Files.Get "files/server-role.yaml" | fromYaml).rules | toYaml | nindent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "remote-tunnel.server.name" . }}
+  labels:
+    {{- include "remote-tunnel.labels" (dict "ctx" . "component" "server") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "remote-tunnel.server.name" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "remote-tunnel.server.name" . }}
+    namespace: {{ .Release.Namespace }}
+{{- if .Values.server.auth.tokenReview.enabled }}
+---
+# Lets the server create TokenReviews to check the tokens agents present.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  {{- /* Cluster-wide, so the namespace keeps releases apart; up to 253 characters. */}}
+  name: {{ printf "%s-%s-auth-delegator" .Release.Namespace (include "remote-tunnel.server.name" .) | trunc 253 | trimSuffix "-" }}
+  labels:
+    {{- include "remote-tunnel.labels" (dict "ctx" . "component" "server") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "remote-tunnel.server.name" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

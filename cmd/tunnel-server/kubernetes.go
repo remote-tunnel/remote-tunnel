@@ -12,13 +12,16 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/config"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/remote-tunnel/remote-tunnel/api/v1alpha1"
 	"github.com/remote-tunnel/remote-tunnel/internal/kubeauth"
 	"github.com/remote-tunnel/remote-tunnel/internal/kubestore"
+	"github.com/remote-tunnel/remote-tunnel/internal/server"
 )
 
 // namespaceFile holds the namespace of the pod a process runs in.
@@ -76,31 +79,59 @@ func (k *kubernetesSetup) tokenReview(audience string) (*kubeauth.TokenReview, e
 	return kubeauth.NewTokenReview(clientset.AuthenticationV1().TokenReviews(), audience)
 }
 
-// watchDeletions starts a cache of the namespace's Tunnels and calls onDeleted for each
-// one deleted, until ctx is done.
-func (k *kubernetesSetup) watchDeletions(ctx context.Context, logger *slog.Logger, onDeleted func(id string)) error {
-	tunnels, err := cache.New(k.config, cache.Options{
-		Scheme:            k.scheme,
-		DefaultNamespaces: map[string]cache.Config{k.namespace: {}},
+// controllers are what the server runs against the Kubernetes API besides its store:
+// the watch that drops the host of a Tunnel deleted with kubectl, and the reconciler
+// that reports in each Tunnel's status whether a host is connected.
+type controllers struct {
+	manager    ctrl.Manager
+	hostStatus *kubestore.HostStatusReconciler
+}
+
+// controllers prepares the controllers. The tunnel server must exist before they
+// start, and it needs the host status reconciler to report host changes to.
+func (k *kubernetesSetup) controllers() (*controllers, error) {
+	mgr, err := ctrl.NewManager(k.config, ctrl.Options{
+		Scheme: k.scheme,
+		Cache:  cache.Options{DefaultNamespaces: map[string]cache.Config{k.namespace: {}}},
+		// The server serves its own HTTP endpoints; the manager serves none.
+		Metrics:                metricsserver.Options{BindAddress: "0"},
+		HealthProbeBindAddress: "0",
+		// Hosts connect to one server process, so only that process knows them: the
+		// server runs as a single replica and needs no leader election.
+		LeaderElection: false,
 	})
 	if err != nil {
-		return fmt.Errorf("creating the Tunnel cache: %w", err)
+		return nil, fmt.Errorf("creating the controller manager: %w", err)
 	}
-	if err := kubestore.WatchDeletions(ctx, tunnels, onDeleted); err != nil {
+	return &controllers{
+		manager:    mgr,
+		hostStatus: kubestore.NewHostStatusReconciler(mgr.GetClient(), nil, k.namespace),
+	}, nil
+}
+
+// start runs the controllers for tunnelServer until ctx is done. It returns once the
+// Tunnels have been listed, or with an error if they cannot be.
+func (c *controllers) start(ctx context.Context, logger *slog.Logger, tunnelServer *server.Server) error {
+	c.hostStatus.Hosts = tunnelServer
+	if err := c.hostStatus.SetupWithManager(c.manager); err != nil {
+		return fmt.Errorf("setting up the host status controller: %w", err)
+	}
+	if err := kubestore.WatchDeletions(ctx, c.manager.GetCache(), tunnelServer.DisconnectHost); err != nil {
 		return err
 	}
 	go func() {
-		if err := tunnels.Start(ctx); err != nil {
-			logger.Error("the Tunnel cache stopped", "err", err)
+		if err := c.manager.Start(ctx); err != nil {
+			logger.Error("the Tunnel controllers stopped", "err", err)
 		}
 	}()
 	syncCtx, cancel := context.WithTimeout(ctx, cacheSyncTimeout)
 	defer cancel()
-	if !tunnels.WaitForCacheSync(syncCtx) {
+	if !c.manager.GetCache().WaitForCacheSync(syncCtx) {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return fmt.Errorf("the Tunnels in namespace %s could not be listed within %s; check the server's role binding there", k.namespace, cacheSyncTimeout)
+		return fmt.Errorf("the Tunnels in namespace %s could not be listed within %s; check the server's role binding there",
+			c.hostStatus.Namespace, cacheSyncTimeout)
 	}
 	return nil
 }

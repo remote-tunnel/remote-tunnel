@@ -1,0 +1,114 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "remote-tunnel.server.name" . }}
+  labels:
+    {{- include "remote-tunnel.labels" (dict "ctx" . "component" "server") | nindent 4 }}
+spec:
+  # Hosts connect to one server process, and only that process can relay to them and
+  # report them in the Tunnels' status: exactly one replica, replaced, never two at
+  # once.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "remote-tunnel.selectorLabels" (dict "ctx" . "component" "server") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "remote-tunnel.labels" (dict "ctx" . "component" "server") | nindent 8 }}
+      annotations:
+        # Restart when the users change, since the server reads them at startup.
+        checksum/users: {{ toJson .Values.server.auth | sha256sum }}
+        {{- with .Values.server.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "remote-tunnel.server.name" . }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: server
+          image: {{ include "remote-tunnel.image" (dict "ctx" . "binary" "tunnel-server" "image" .Values.server.image) }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: [{{ include "remote-tunnel.command" (dict "ctx" . "binary" "tunnel-server") | quote }}]
+          args:
+            - -listen=:8080
+            - -public-url={{ .Values.server.publicURL }}
+            - -store=kubernetes
+            - -signing-key-file=/etc/remote-tunnel/signing-key/signing-key
+            {{- if include "remote-tunnel.hasUsers" . }}
+            - -users-file=/etc/remote-tunnel/users/users.json
+            {{- end }}
+            {{- if .Values.server.auth.tokenReview.enabled }}
+            - -token-review-audience={{ .Values.server.auth.tokenReview.audience }}
+            {{- end }}
+            {{- if .Values.server.relayURLFromRequest }}
+            - -relay-url-from-request
+            {{- end }}
+            {{- with .Values.server.clusterID }}
+            - -cluster-id={{ . }}
+            {{- end }}
+            {{- if .Values.server.debug }}
+            - -debug
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.server.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          volumeMounts:
+            - name: signing-key
+              mountPath: /etc/remote-tunnel/signing-key
+              readOnly: true
+            {{- if include "remote-tunnel.hasUsers" . }}
+            - name: users
+              mountPath: /etc/remote-tunnel/users
+              readOnly: true
+            {{- end }}
+            {{- include "remote-tunnel.devVolumeMount" . | nindent 12 }}
+      volumes:
+        - name: signing-key
+          secret:
+            secretName: {{ include "remote-tunnel.signingKeySecret" . }}
+            items:
+              - key: signing-key
+                path: signing-key
+        {{- if include "remote-tunnel.hasUsers" . }}
+        - name: users
+          secret:
+            secretName: {{ include "remote-tunnel.usersSecret" . }}
+            items:
+              - key: users.json
+                path: users.json
+        {{- end }}
+        {{- include "remote-tunnel.devVolume" . | nindent 8 }}
+      {{- with .Values.server.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.server.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.server.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

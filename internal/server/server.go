@@ -36,6 +36,9 @@ type Config struct {
 	// PingInterval is the relay's WebSocket keepalive interval. Zero selects the
 	// default; a negative value disables keepalive.
 	PingInterval time.Duration
+	// OnHostChange, if set, is called when a tunnel's host connects or goes away; see
+	// relay.Config.OnHostChange. It must not block.
+	OnHostChange func(tunnelID string)
 	// Logger defaults to slog.Default().
 	Logger *slog.Logger
 }
@@ -70,6 +73,7 @@ func New(cfg Config) (*Server, error) {
 		Authorizer:   management.NewRelayAuthorizer(signer, cfg.Store),
 		Logger:       cfg.Logger,
 		PingInterval: cfg.PingInterval,
+		OnHostChange: cfg.OnHostChange,
 	})
 	if err != nil {
 		return nil, err
@@ -122,10 +126,16 @@ func (s *Server) Handler() http.Handler {
 	return s.handler
 }
 
-// DisconnectHost drops the host of a tunnel, and with it the tunnel's clients. Call it
-// when a tunnel is deleted behind the management API's back, for example with kubectl.
-func (s *Server) DisconnectHost(tunnelID string) {
-	s.relay.DisconnectHost(tunnelID)
+// DisconnectHost drops the host of a tunnel instance, and with it the tunnel's clients.
+// Call it when a tunnel is deleted behind the management API's back, for example with
+// kubectl.
+func (s *Server) DisconnectHost(tunnelID, instance string) {
+	s.relay.DisconnectHost(tunnelID, instance)
+}
+
+// HostInstance reports whether a host serves the tunnel, and for which instance.
+func (s *Server) HostInstance(tunnelID string) (instance string, connected bool) {
+	return s.relay.HostInstance(tunnelID)
 }
 
 // Close disconnects every host and client. http.Server.Shutdown does not do this: it

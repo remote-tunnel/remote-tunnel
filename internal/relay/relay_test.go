@@ -26,22 +26,24 @@ const (
 	clientToken = "client-token"
 )
 
-// staticAuth grants the host scope to hostToken and the connect scope to clientToken.
-// The tunnel id "missing" does not exist.
+// staticAuth grants the host scope to hostToken and the connect scope to clientToken,
+// for instance testInstance of every tunnel. The tunnel id "missing" does not exist.
 type staticAuth struct{}
 
-func (staticAuth) Authorize(r *http.Request, tunnelID string, scope Scope) error {
+const testInstance = "instance-1"
+
+func (staticAuth) Authorize(r *http.Request, tunnelID string, scope Scope) (string, error) {
 	token, ok := AccessToken(r)
 	if !ok || (token != hostToken && token != clientToken) {
-		return ErrUnauthorized
+		return "", ErrUnauthorized
 	}
 	if tunnelID == "missing" {
-		return ErrNotFound
+		return "", ErrNotFound
 	}
 	if (scope == ScopeHost) != (token == hostToken) {
-		return ErrForbidden
+		return "", ErrForbidden
 	}
-	return nil
+	return testInstance, nil
 }
 
 func testContext(t *testing.T) context.Context {
@@ -475,4 +477,52 @@ func TestNewRequiresAuthorizer(t *testing.T) {
 	if _, err := New(Config{}); err == nil {
 		t.Fatal("New must fail without an Authorizer")
 	}
+}
+
+// DisconnectHost drops only a host admitted for the named instance, and OnHostChange
+// reports every change of a tunnel's host.
+func TestDisconnectHostByInstance(t *testing.T) {
+	var mu sync.Mutex
+	changes := 0
+	relay, base := newTestRelay(t, Config{OnHostChange: func(tunnelID string) {
+		if tunnelID == "tunnel1" {
+			mu.Lock()
+			changes++
+			mu.Unlock()
+		}
+	}})
+	changed := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return changes
+	}
+	host := connectFirstHost(t, relay, base, "tunnel1", "host-a")
+	waitFor(t, "connect reported", func() bool { return changed() == 1 })
+	if instance, connected := relay.HostInstance("tunnel1"); !connected || instance != testInstance {
+		t.Fatalf("HostInstance = %q, %v", instance, connected)
+	}
+
+	// A notice about another instance of the tunnel leaves the host alone.
+	relay.DisconnectHost("tunnel1", "instance-0")
+	if _, connected := relay.HostInstance("tunnel1"); !connected || host.Err() != nil {
+		t.Fatal("a host of another instance was disconnected")
+	}
+
+	relay.DisconnectHost("tunnel1", testInstance)
+	select {
+	case <-host.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("the host was not disconnected")
+	}
+	if _, connected := relay.HostInstance("tunnel1"); connected {
+		t.Error("HostInstance still reports the host")
+	}
+	// The disconnect is reported once, by DisconnectHost; the connection's own
+	// goroutine sees that it is no longer the current host.
+	waitFor(t, "disconnect reported", func() bool { return changed() == 2 })
+	time.Sleep(50 * time.Millisecond)
+	if n := changed(); n != 2 {
+		t.Errorf("OnHostChange called %d times, want 2", n)
+	}
+	relay.DisconnectHost("tunnel1", "")
 }

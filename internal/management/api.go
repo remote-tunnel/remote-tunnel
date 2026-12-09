@@ -81,8 +81,9 @@ type Config struct {
 	ClusterID string
 	// TokenTTL is the lifetime of issued tunnel access tokens. Zero selects a default.
 	TokenTTL time.Duration
-	// OnTunnelDeleted, if set, is called after a tunnel has been deleted.
-	OnTunnelDeleted func(tunnelID string)
+	// OnTunnelDeleted, if set, is called after a tunnel has been deleted, with the
+	// instance that was deleted.
+	OnTunnelDeleted func(tunnelID, instance string)
 	// Logger defaults to slog.Default().
 	Logger *slog.Logger
 }
@@ -632,7 +633,7 @@ func (a *API) deleteTunnel(w http.ResponseWriter, r *http.Request, c caller) *ap
 	}
 	a.log.Info("tunnel deleted", "tunnel", tunnel.ID)
 	if a.cfg.OnTunnelDeleted != nil {
-		a.cfg.OnTunnelDeleted(tunnel.ID)
+		a.cfg.OnTunnelDeleted(tunnel.ID, tunnel.Instance)
 	}
 	w.WriteHeader(http.StatusNoContent)
 	return nil

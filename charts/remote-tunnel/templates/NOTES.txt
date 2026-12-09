@@ -1,0 +1,45 @@
+The tunnel server runs in namespace {{ .Release.Namespace }}. Editors use
+  {{ .Values.server.publicURL }}
+{{- if .Values.server.ingress.enabled }}
+
+Through the Ingress: {{ if .Values.server.ingress.tls }}https{{ else }}http{{ end }}://{{ .Values.server.ingress.host }}
+{{- end }}
+{{- if or (eq .Values.server.service.type "NodePort") (eq .Values.server.service.type "LoadBalancer") }}
+
+On a node port: http://<node address>:<node port>, where the node port is
+  kubectl -n {{ .Release.Namespace }} get service {{ include "remote-tunnel.server.name" . }} -o jsonpath='{.spec.ports[0].nodePort}'
+{{- if eq .Values.server.service.type "LoadBalancer" }}
+or through the load balancer's address:
+  kubectl -n {{ .Release.Namespace }} get service {{ include "remote-tunnel.server.name" . }} -o jsonpath='{.status.loadBalancer.ingress[0]}'
+{{- end }}
+This is plain HTTP: access tokens travel unencrypted.
+{{- end }}
+{{- if and (not .Values.server.ingress.enabled) (eq .Values.server.service.type "ClusterIP") }}
+
+The server is only reachable in the cluster. To reach it from here:
+  kubectl -n {{ .Release.Namespace }} port-forward service/{{ include "remote-tunnel.server.name" . }} 8080:{{ .Values.server.service.port }}
+or enable server.ingress, or set server.service.type to NodePort.
+{{- end }}
+
+In the editor (with the remote-tunnel extension) set "vstunnel.serverUrl" to that URL
+and sign in with one of the users' tokens.
+{{- if .Values.operator.enabled }}
+
+Create Workspaces in namespace {{ .Release.Namespace }}, for example:
+
+  apiVersion: remote-tunnel.github.io/v1alpha1
+  kind: Workspace
+  metadata:
+    name: alice-dev
+    namespace: {{ .Release.Namespace }}
+  spec:
+    owner: alice
+    image: <a glibc image with CA certificates>
+
+then watch it start with:
+
+  kubectl -n {{ .Release.Namespace }} get workspaces -w
+
+Only administrators should be able to create Workspaces and Tunnels in this namespace:
+whoever can create them can name any user as their owner.
+{{- end }}
