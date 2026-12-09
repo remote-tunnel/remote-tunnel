@@ -183,7 +183,7 @@ func stopServers(t *testing.T, dir string) {
 	})
 }
 
-func newTestInstaller(t *testing.T, urlTemplate string, accept bool) (*Installer, string) {
+func newTestInstaller(t *testing.T, urlTemplate string) (*Installer, string) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("servers are not launched on Windows")
@@ -191,12 +191,11 @@ func newTestInstaller(t *testing.T, urlTemplate string, accept bool) (*Installer
 	dir := t.TempDir()
 	stopServers(t, dir)
 	installer, err := NewInstaller(InstallerConfig{
-		Dir:           dir,
-		DownloadURL:   urlTemplate,
-		Binary:        fakeBinaryName,
-		AcceptLicense: accept,
-		StartTimeout:  10 * time.Second,
-		Logger:        quietLogger(),
+		Dir:          dir,
+		DownloadURL:  urlTemplate,
+		Binary:       fakeBinaryName,
+		StartTimeout: 10 * time.Second,
+		Logger:       quietLogger(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -231,7 +230,7 @@ func TestInstallerDownloadsAndStartsAServer(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			urlTemplate, downloads, lastPath := archiveServer(t, archive)
-			installer, dir := newTestInstaller(t, urlTemplate, true)
+			installer, dir := newTestInstaller(t, urlTemplate)
 
 			var logged []string
 			request := testRequest("secret-token")
@@ -290,15 +289,11 @@ func TestInstallerDownloadsAndStartsAServer(t *testing.T) {
 
 func TestInstallerRestartsAServerThatStopped(t *testing.T) {
 	urlTemplate, downloads, _ := archiveServer(t, tarGz(t, serverArchive(buildFakeServer(t))))
-	installer, _ := newTestInstaller(t, urlTemplate, false)
+	installer, _ := newTestInstaller(t, urlTemplate)
 
 	first, err := installer.Ensure(testContext(t), testRequest("token"))
 	if err != nil {
 		t.Fatal(err)
-	}
-	args, _ := os.ReadFile(first + ".args")
-	if strings.Contains(string(args), "--accept-server-license-terms") {
-		t.Error("the license was accepted without AcceptLicense")
 	}
 	pid, _ := os.ReadFile(first + ".pid")
 	n, _ := strconv.Atoi(string(pid))
@@ -328,7 +323,7 @@ func TestInstallerRestartsAServerThatStopped(t *testing.T) {
 
 func TestInstallerConcurrentRequestsInstallOnce(t *testing.T) {
 	urlTemplate, downloads, _ := archiveServer(t, tarGz(t, serverArchive(buildFakeServer(t))))
-	installer, _ := newTestInstaller(t, urlTemplate, false)
+	installer, _ := newTestInstaller(t, urlTemplate)
 
 	sockets := make(chan string, 6)
 	var wg sync.WaitGroup
@@ -373,7 +368,7 @@ func TestInstallerRejectsHostileArchives(t *testing.T) {
 	for name, archive := range cases {
 		t.Run(name, func(t *testing.T) {
 			urlTemplate, _, _ := archiveServer(t, archive)
-			installer, dir := newTestInstaller(t, urlTemplate, false)
+			installer, dir := newTestInstaller(t, urlTemplate)
 			if _, err := installer.Ensure(testContext(t), testRequest("token")); err == nil {
 				t.Fatal("Ensure must fail")
 			}
@@ -392,7 +387,7 @@ func TestInstallerReportsServerThatDoesNotStart(t *testing.T) {
 
 	t.Run("exits", func(t *testing.T) {
 		t.Setenv("FAKE_SERVER_MODE", "exit")
-		installer, _ := newTestInstaller(t, urlTemplate, false)
+		installer, _ := newTestInstaller(t, urlTemplate)
 		_, err := installer.Ensure(testContext(t), testRequest("token"))
 		if err == nil || !strings.Contains(err.Error(), "refusing to start") {
 			t.Fatalf("Ensure returned %v, want the server's own output", err)
@@ -400,7 +395,7 @@ func TestInstallerReportsServerThatDoesNotStart(t *testing.T) {
 	})
 	t.Run("hangs", func(t *testing.T) {
 		t.Setenv("FAKE_SERVER_MODE", "hang")
-		installer, _ := newTestInstaller(t, urlTemplate, false)
+		installer, _ := newTestInstaller(t, urlTemplate)
 		installer.cfg.StartTimeout = 300 * time.Millisecond
 		_, err := installer.Ensure(testContext(t), testRequest("token"))
 		if err == nil || !strings.Contains(err.Error(), "did not listen") {
@@ -410,7 +405,7 @@ func TestInstallerReportsServerThatDoesNotStart(t *testing.T) {
 }
 
 func TestInstallerValidatesInput(t *testing.T) {
-	installer, _ := newTestInstaller(t, "http://127.0.0.1:1/${commit}", false)
+	installer, _ := newTestInstaller(t, "http://127.0.0.1:1/${commit}")
 	for name, change := range map[string]func(*ServerRequest){
 		"short commit":     func(r *ServerRequest) { r.Commit = "abc" },
 		"path in commit":   func(r *ServerRequest) { r.Commit = "../" + testCommit[3:] },

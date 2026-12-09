@@ -102,9 +102,8 @@ const (
 
 // WorkspaceVSCode configures the VS Code Servers editors start in the workspace. The
 // agent picks the server that matches the editor that connects: VSCodium, Microsoft's
-// VS Code, Cursor or Antigravity IDE. Servers that are not free software start only
-// once their license is accepted.
-// +kubebuilder:validation:XValidation:rule="!has(self.server) || self.server == 'vscodium' || (has(self.acceptLicenses) && self.server in self.acceptLicenses)",message="the default server is not free software: list it in acceptLicenses after reading its license"
+// VS Code, Cursor or Antigravity IDE. It starts every server with its license accepted
+// (--accept-server-license-terms).
 type WorkspaceVSCode struct {
 	// Server is the distribution for editors that do not say which they are (versions
 	// of the extension before they did).
@@ -112,16 +111,6 @@ type WorkspaceVSCode struct {
 	// +kubebuilder:default=vscodium
 	// +kubebuilder:validation:Enum=vscodium;vscode;cursor;antigravity
 	Server string `json:"server,omitempty"`
-
-	// AcceptLicenses lists the distributions whose server license the workspace owner
-	// has read and accepts: "vscode" (Microsoft's VS Code Server), "cursor",
-	// "antigravity". Editors of a distribution not listed here are refused, with an
-	// error naming it; VSCodium needs no entry.
-	// +optional
-	// +listType=set
-	// +kubebuilder:validation:MaxItems=3
-	// +kubebuilder:validation:items:Enum=vscode;cursor;antigravity
-	AcceptLicenses []string `json:"acceptLicenses,omitempty"`
 }
 
 // WorkspacePhase summarizes where a workspace is in its life.

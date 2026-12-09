@@ -76,11 +76,11 @@ WebSocket → host's SSH session ← agent's relay host WebSocket. Both ends onl
   and downloads/starts VS Code Servers (`vscodeserver.go`). The editor names its
   distribution in `serve` (`vst_server_app` = product.json's serverApplicationName,
   `vst_ide_version` for Antigravity IDE); `distributions.go` maps it to download URLs
-  (mirrors tried in order), binary, server folder (`~/<serverDataFolderName>/servers`) and
-  whether the license must be accepted (`-accept-server-license-terms=vscode,cursor,...`;
-  refused otherwise). Download URLs were checked against the real sites; recheck them
-  when adding a distribution. Download progress goes to the client as `serverlog` lines
-  (the extension shows them; keep the `(NN%)` suffix it parses). `-token-file` is reread
+  (mirrors tried in order), binary and server folder (`~/<serverDataFolderName>/servers`);
+  every server is started with `--accept-server-license-terms`. Download URLs were
+  checked against the real sites; recheck them when adding a distribution. Download
+  progress goes to the client as `serverlog` lines (the extension shows them; keep the
+  `(NN%)` suffix it parses). `-token-file` is reread
   before every request (projected ServiceAccount tokens rotate). `tunnel-agent install
   DIR` copies itself for init containers; a command after `--` runs as a child and its
   exit ends the agent. A 4xx from the server (except 408 and 429) stops the agent; other
@@ -90,9 +90,9 @@ WebSocket → host's SSH session ← agent's relay host WebSocket. Both ends onl
   naming it as host, an optional PVC and a pod (init container installs the agent from
   the agent image, which then takes over the user image's entrypoint). Pods are replaced
   when the hash of their generated spec changes or when they end (e.g. evicted). Workspaces must be in the server's
-  namespace. `spec.vscode` becomes `-vscode-server-default` and
-  `-accept-server-license-terms`. Status: `phase`, `Ready` and `StorageResized` conditions, `uri`
-  (`ConnectURI`: with `-public-url` the authority is `vstunnel+<name>.<hex of
+  namespace. `spec.vscode.server` becomes `-vscode-server-default`. Status: `phase`,
+  `Ready` and `StorageResized` conditions, `uri` (`ConnectURI`: with `-public-url` the
+  authority is `vstunnel+<name>.<hex of
   {"server": url}>`, the format the extension's `src/authority.ts` parses; keep the two in
   step, and never put a token into status).
 

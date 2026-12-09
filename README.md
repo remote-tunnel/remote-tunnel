@@ -120,10 +120,10 @@ editor's own server folder, as its remote-SSH support would: `~/.vscode-server/s
 `~/.antigravity-ide-server/servers` (`-vscode-server-dir` puts them all elsewhere), next to
 the data and extensions the servers keep there. The editor shows download progress.
 
-Only VSCodium's server is free software. The others start only once you have read their
-license and named the distribution in `-accept-server-license-terms`, for example
-`-accept-server-license-terms=vscode,cursor`; an editor of another one gets an error that
-says so. `-vscode-server-default` picks the server for editors that do not say which they
+The agent starts every server with `--accept-server-license-terms`. Only VSCodium's server
+is free software: Microsoft's, Cursor's and Antigravity IDE's have license terms of their
+own, and whoever runs the agent accepts them on behalf of the people whose editors
+connect. `-vscode-server-default` picks the server for editors that do not say which they
 are (older versions of the extension; default `vscodium`). `-vscode-server-url` and
 `-vscode-server-binary` name a server of your own, a mirror for example, for every editor;
 other editors, such as a Code - OSS you built yourself, need them.
@@ -199,7 +199,7 @@ spec:
   owner: alice
   image: ghcr.io/acme/dev-go:1.27   # needs glibc and CA certificates
   storage: { size: 20Gi, retainOnDelete: true }
-  vscode: { acceptLicenses: [vscode] }  # editors whose non-free server you accept: vscode, cursor, antigravity
+  vscode: { server: vscode }        # server for editors that do not say which they are
   ports: [{ port: 3000, protocol: http }]
   # command: [my-daemon]            # optional: runs next to the agent
 ```

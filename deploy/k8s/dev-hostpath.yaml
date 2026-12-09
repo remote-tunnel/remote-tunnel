@@ -221,10 +221,8 @@ spec:
     size: 5Gi
   vscode:
     # Each editor gets its own server; Microsoft's VS Code Server is the default for
-    # editors that do not say which they are. Add cursor or antigravity to
-    # acceptLicenses after reading their license to let those editors in.
+    # editors that do not say which they are.
     server: vscode
-    acceptLicenses: [vscode, antigravity]
   resources:
     requests: { cpu: 100m, memory: 256Mi }
     limits: { memory: 2Gi }
@@ -284,10 +282,8 @@ spec:
             - -token-file=/var/run/secrets/remote-tunnel/token
             - -vscode
             # Each editor gets its own server; Microsoft's VS Code Server is the default
-            # for editors that do not say which they are. Servers that are not free
-            # software start only when their license is listed here.
+            # for editors that do not say which they are.
             - -vscode-server-default=vscode
-            - -accept-server-license-terms=vscode
           resources:
             requests: { cpu: 100m, memory: 256Mi }
             limits: { memory: 2Gi }

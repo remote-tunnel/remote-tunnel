@@ -13,17 +13,16 @@ func TestCheckCommand(t *testing.T) {
 	}{
 		{[]string{"-vscode"}, true},
 		{[]string{"-vscode", "--", "sleep", "infinity"}, true},
-		{[]string{"-accept-server-license-terms=vscode", "--", "sh", "-c", "exit 0", "--"}, true},
+		{[]string{"-managed=false", "--", "sh", "-c", "exit 0", "--"}, true},
 		// A value after a space to a flag that takes none: not a command.
-		{[]string{"-accept-server-license-terms", "vscode", "-debug"}, false},
+		{[]string{"-managed", "false", "-debug"}, false},
 		{[]string{"-vscode", "sleep", "infinity"}, false},
 	} {
 		fs := flag.NewFlagSet("tunnel-agent", flag.ContinueOnError)
 		fs.SetOutput(io.Discard)
 		fs.Bool("vscode", false, "")
 		fs.Bool("debug", false, "")
-		var licenses licenseFlag
-		fs.Var(&licenses, "accept-server-license-terms", "")
+		fs.Bool("managed", false, "")
 		if err := fs.Parse(tc.args); err != nil {
 			t.Fatalf("%q: %v", tc.args, err)
 		}
