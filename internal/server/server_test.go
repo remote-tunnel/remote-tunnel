@@ -221,7 +221,7 @@ func TestEndToEndWithMicrosoftSDK(t *testing.T) {
 		t.Errorf("negotiated protocols = %q / %q", result.HostProtocol, result.ClientProtocol)
 	}
 	// The driver deleted its tunnel, so the store is empty again.
-	if left, _ := store.ListByOwner(context.Background(), "e2e-user"); len(left) != 0 {
+	if left, _ := store.List(context.Background()); len(left) != 0 {
 		t.Errorf("tunnels left in the store: %+v", left)
 	}
 }

@@ -8,7 +8,8 @@
 //
 // A request is made either by a user, identified by the configured Authenticator, or by
 // the holder of a tunnel access token ("Authorization: tunnel <token>"), which grants
-// some scopes on one tunnel.
+// some scopes on one tunnel. Users may do anything with their own tunnels; access
+// policies (Config.Policies) grant them access to others'.
 package management
 
 import (
@@ -46,15 +47,24 @@ const (
 	maxLabels       = 64
 )
 
-// Scope sets accepted for each kind of operation, mirroring what the SDK presents.
+// operation is a kind of request on a tunnel: the token scopes that allow it, mirroring
+// what the SDK presents, and the access policy permission that allows it to a user
+// other than the owner ("" for none).
+type operation struct {
+	scopes     []string
+	permission Permission
+}
+
 var (
-	readScopes        = []string{token.ScopeManage, token.ScopeManagePorts, token.ScopeHost, token.ScopeConnect}
-	manageScopes      = []string{token.ScopeManage}
-	managePortsScopes = []string{token.ScopeManage, token.ScopeManagePorts, token.ScopeHost}
-	hostScopes        = []string{token.ScopeManage, token.ScopeHost}
+	opRead   = operation{[]string{token.ScopeManage, token.ScopeManagePorts, token.ScopeHost, token.ScopeInspect, token.ScopeConnect}, PermissionGet}
+	opUpdate = operation{[]string{token.ScopeManage}, PermissionUpdate}
+	opDelete = operation{[]string{token.ScopeManage}, PermissionDelete}
+	opPorts  = operation{[]string{token.ScopeManage, token.ScopeManagePorts, token.ScopeHost}, PermissionUpdate}
+	// Serving a tunnel cannot be granted by a policy.
+	opHost = operation{[]string{token.ScopeManage, token.ScopeHost}, ""}
 	// The ports of a tunnel with a host identity are declared elsewhere, such as in a
 	// Tunnel resource: host credentials may not change them.
-	declaredPortsScopes = []string{token.ScopeManage, token.ScopeManagePorts}
+	opDeclaredPorts = operation{[]string{token.ScopeManage, token.ScopeManagePorts}, PermissionUpdate}
 )
 
 var (
@@ -84,6 +94,11 @@ type Config struct {
 	// OnTunnelDeleted, if set, is called after a tunnel has been deleted, with the
 	// instance that was deleted.
 	OnTunnelDeleted func(tunnelID, instance string)
+	// Policies, if set, grant users access to tunnels they do not own.
+	Policies PolicySource
+	// RestrictCreate lets only users an access policy allows to create tunnels do so;
+	// otherwise every authenticated user may.
+	RestrictCreate bool
 	// Logger defaults to slog.Default().
 	Logger *slog.Logger
 }
@@ -191,6 +206,8 @@ type caller struct {
 	user string
 	// groups are the user's groups, AuthenticatedGroup among them.
 	groups []string
+	// grants are the access policies that name the user.
+	grants grants
 	claims *token.Claims
 }
 
@@ -246,7 +263,16 @@ func (a *API) identify(r *http.Request) (caller, *apiError) {
 	if !slices.Contains(groups, AuthenticatedGroup) {
 		groups = append(groups, AuthenticatedGroup)
 	}
-	return caller{user: user.Name, groups: groups}, nil
+	c := caller{user: user.Name, groups: groups}
+	if a.cfg.Policies != nil {
+		policies, err := a.cfg.Policies.Policies(r.Context())
+		if err != nil {
+			a.log.Error("reading the access policies failed", "err", err)
+			return caller{}, problem(http.StatusInternalServerError, "Internal error.", "")
+		}
+		c.grants = grantsFor(policies, c.user, c.groups)
+	}
+	return c, nil
 }
 
 func (a *API) internal(err error) *apiError {
@@ -254,15 +280,16 @@ func (a *API) internal(err error) *apiError {
 	return problem(http.StatusInternalServerError, "Internal error.", "")
 }
 
-// permit reports whether the caller may act on the tunnel with one of scopes. A user
-// may do anything with their own tunnels and sees other users' tunnels as missing.
-func permit(c caller, tunnel Tunnel, scopes []string) *apiError {
+// permit reports whether the caller may perform op on the tunnel. A user may do
+// anything with their own tunnels, what a policy allows with others', and sees the
+// rest as missing.
+func permit(c caller, tunnel Tunnel, op operation) *apiError {
 	if c.claims != nil {
 		if c.claims.TunnelID != tunnel.ID || c.claims.Instance != tunnel.Instance {
 			// The token was issued for a tunnel that has since been deleted.
 			return errNotFound
 		}
-		if !c.claims.HasAnyScope(scopes...) {
+		if !c.claims.HasAnyScope(op.scopes...) {
 			return errForbidden
 		}
 		return nil
@@ -271,27 +298,47 @@ func permit(c caller, tunnel Tunnel, scopes []string) *apiError {
 		return nil
 	}
 	// A tunnel's host identity may do what a host token allows, and nothing more.
-	if tunnel.HostIdentity != "" && c.user == tunnel.HostIdentity && slices.Contains(scopes, token.ScopeHost) {
+	if tunnel.HostIdentity != "" && c.user == tunnel.HostIdentity && slices.Contains(op.scopes, token.ScopeHost) {
 		return nil
+	}
+	if op.permission != "" && c.grants.allow(tunnel, op.permission) {
+		return nil
+	}
+	// A tunnel the caller may read but not change is not missing.
+	if c.grants.allow(tunnel, PermissionGet) {
+		return errForbidden
 	}
 	return errNotFound
 }
 
 // mayIssue reports whether the caller may obtain a token with scope for the tunnel:
-// a token holder only renews scopes it has, a host identity only gets host tokens.
+// a token holder only renews scopes it has, a host identity only gets host tokens, and
+// a policy grants the scopes of what it allows. A manage token both changes and
+// deletes, so it takes both permissions.
 func mayIssue(c caller, tunnel Tunnel, scope string) bool {
 	switch {
 	case c.claims != nil:
 		return c.claims.HasScope(scope)
 	case tunnel.Owner == c.user:
 		return true
-	default:
-		return scope == token.ScopeHost
+	case tunnel.HostIdentity != "" && c.user == tunnel.HostIdentity && scope == token.ScopeHost:
+		return true
 	}
+	switch scope {
+	case token.ScopeInspect:
+		return c.grants.allow(tunnel, PermissionGet)
+	case token.ScopeConnect:
+		return c.grants.allow(tunnel, PermissionConnect)
+	case token.ScopeManagePorts:
+		return c.grants.allow(tunnel, PermissionUpdate)
+	case token.ScopeManage:
+		return c.grants.allow(tunnel, PermissionUpdate) && c.grants.allow(tunnel, PermissionDelete)
+	}
+	return false
 }
 
 // access loads the tunnel named in the path and checks the caller's permission on it.
-func (a *API) access(r *http.Request, c caller, scopes []string) (Tunnel, *apiError) {
+func (a *API) access(r *http.Request, c caller, op operation) (Tunnel, *apiError) {
 	tunnelID := r.PathValue("tunnelID")
 	if !tunnelIDPattern.MatchString(tunnelID) {
 		return Tunnel{}, problem(http.StatusBadRequest, "Invalid tunnel id.", "")
@@ -308,7 +355,7 @@ func (a *API) access(r *http.Request, c caller, scopes []string) (Tunnel, *apiEr
 	if err != nil {
 		return Tunnel{}, a.internal(err)
 	}
-	if denied := permit(c, tunnel, scopes); denied != nil {
+	if denied := permit(c, tunnel, op); denied != nil {
 		return Tunnel{}, denied
 	}
 	return tunnel, nil
@@ -351,9 +398,10 @@ func requestedScopes(r *http.Request) ([]string, *apiError) {
 	return scopes, nil
 }
 
-// tunnelResponse renders a tunnel, issuing the access tokens asked for in the query.
-// A user gets any scope on their own tunnel; a token holder only scopes it already has.
-func (a *API) tunnelResponse(r *http.Request, c caller, tunnel Tunnel, includePorts bool) (tunnelJSON, *apiError) {
+// tunnelResponse renders a tunnel, issuing the access tokens asked for in the query
+// (see mayIssue). A scope the caller may not have fails the request, except in lists
+// (skipDenied), where tunnels shared with the caller just come without that token.
+func (a *API) tunnelResponse(r *http.Request, c caller, tunnel Tunnel, includePorts, skipDenied bool) (tunnelJSON, *apiError) {
 	created := tunnel.Created
 	out := tunnelJSON{
 		ClusterID:   a.cfg.ClusterID,
@@ -378,6 +426,9 @@ func (a *API) tunnelResponse(r *http.Request, c caller, tunnel Tunnel, includePo
 	}
 	for _, scope := range scopes {
 		if !mayIssue(c, tunnel, scope) {
+			if skipDenied {
+				continue
+			}
 			return tunnelJSON{}, problem(http.StatusForbidden, "Forbidden.",
 				"These credentials cannot obtain a token with the "+strconv.Quote(scope)+" scope.")
 		}
@@ -485,13 +536,18 @@ func (a *API) listTunnels(w http.ResponseWriter, r *http.Request, c caller) *api
 	if c.user == "" {
 		return problem(http.StatusForbidden, "Forbidden.", "Listing tunnels requires user credentials.")
 	}
-	tunnels, err := a.cfg.Store.ListByOwner(r.Context(), c.user)
+	tunnels, err := a.cfg.Store.List(r.Context())
 	if err != nil {
 		return a.internal(err)
 	}
+	// The caller's own tunnels, and those a policy lets them read.
+	readable := c.grants.mayRead()
 	items := make([]tunnelJSON, 0, len(tunnels))
 	for _, tunnel := range tunnels {
-		item, apiErr := a.tunnelResponse(r, c, tunnel, wantsPorts(r))
+		if tunnel.Owner != c.user && (!readable || !c.grants.allow(tunnel, PermissionGet)) {
+			continue
+		}
+		item, apiErr := a.tunnelResponse(r, c, tunnel, wantsPorts(r), true)
 		if apiErr != nil {
 			return apiErr
 		}
@@ -510,11 +566,11 @@ func (a *API) listTunnels(w http.ResponseWriter, r *http.Request, c caller) *api
 }
 
 func (a *API) getTunnel(w http.ResponseWriter, r *http.Request, c caller) *apiError {
-	tunnel, err := a.access(r, c, readScopes)
+	tunnel, err := a.access(r, c, opRead)
 	if err != nil {
 		return err
 	}
-	out, err := a.tunnelResponse(r, c, tunnel, wantsPorts(r))
+	out, err := a.tunnelResponse(r, c, tunnel, wantsPorts(r), false)
 	if err != nil {
 		return err
 	}
@@ -562,6 +618,9 @@ func (a *API) putTunnel(w http.ResponseWriter, r *http.Request, c caller) *apiEr
 		if c.user == "" {
 			return problem(http.StatusForbidden, "Forbidden.", "Creating a tunnel requires user credentials.")
 		}
+		if a.cfg.RestrictCreate && !c.grants.allowCreate() {
+			return problem(http.StatusForbidden, "Forbidden.", "No access policy lets you create tunnels.")
+		}
 		instance, err := newInstanceID()
 		if err != nil {
 			return a.internal(err)
@@ -584,7 +643,7 @@ func (a *API) putTunnel(w http.ResponseWriter, r *http.Request, c caller) *apiEr
 			return a.internal(err)
 		}
 		a.log.Info("tunnel created", "tunnel", tunnelID, "owner", c.user)
-		out, apiErr := a.tunnelResponse(r, c, created, true)
+		out, apiErr := a.tunnelResponse(r, c, created, true, false)
 		if apiErr != nil {
 			return apiErr
 		}
@@ -600,7 +659,7 @@ func (a *API) putTunnel(w http.ResponseWriter, r *http.Request, c caller) *apiEr
 	if createOnly {
 		return problem(http.StatusConflict, "Tunnel already exists.", "")
 	}
-	if denied := permit(c, existing, manageScopes); denied != nil {
+	if denied := permit(c, existing, opUpdate); denied != nil {
 		return denied
 	}
 	updated, err := a.cfg.Store.Update(r.Context(), tunnelID, func(tunnel *Tunnel) error {
@@ -618,7 +677,7 @@ func (a *API) putTunnel(w http.ResponseWriter, r *http.Request, c caller) *apiEr
 	if err != nil {
 		return a.internal(err)
 	}
-	out, apiErr := a.tunnelResponse(r, c, updated, true)
+	out, apiErr := a.tunnelResponse(r, c, updated, true, false)
 	if apiErr != nil {
 		return apiErr
 	}
@@ -627,7 +686,7 @@ func (a *API) putTunnel(w http.ResponseWriter, r *http.Request, c caller) *apiEr
 }
 
 func (a *API) deleteTunnel(w http.ResponseWriter, r *http.Request, c caller) *apiError {
-	tunnel, apiErr := a.access(r, c, manageScopes)
+	tunnel, apiErr := a.access(r, c, opDelete)
 	if apiErr != nil {
 		return apiErr
 	}
@@ -654,7 +713,7 @@ func pathPort(r *http.Request) (int, *apiError) {
 }
 
 func (a *API) listPorts(w http.ResponseWriter, r *http.Request, c caller) *apiError {
-	tunnel, err := a.access(r, c, readScopes)
+	tunnel, err := a.access(r, c, opRead)
 	if err != nil {
 		return err
 	}
@@ -671,7 +730,7 @@ func (a *API) listPorts(w http.ResponseWriter, r *http.Request, c caller) *apiEr
 var errPortNotFound = problem(http.StatusNotFound, "Tunnel port not found.", "")
 
 func (a *API) getPort(w http.ResponseWriter, r *http.Request, c caller) *apiError {
-	tunnel, err := a.access(r, c, readScopes)
+	tunnel, err := a.access(r, c, opRead)
 	if err != nil {
 		return err
 	}
@@ -716,11 +775,11 @@ func (a *API) update(r *http.Request, tunnelID string, change func(*Tunnel) *api
 // identity is defined elsewhere, so neither that identity nor a host token may change
 // its ports; its owner and manage tokens still may.
 func (a *API) accessPortChange(r *http.Request, c caller) (Tunnel, *apiError) {
-	tunnel, err := a.access(r, c, managePortsScopes)
+	tunnel, err := a.access(r, c, opPorts)
 	if err != nil {
 		return Tunnel{}, err
 	}
-	if tunnel.HostIdentity != "" && permit(c, tunnel, declaredPortsScopes) != nil {
+	if tunnel.HostIdentity != "" && permit(c, tunnel, opDeclaredPorts) != nil {
 		return Tunnel{}, problem(http.StatusForbidden, "Forbidden.",
 			"The ports of this tunnel are declared by its definition; host credentials cannot change them.")
 	}
@@ -811,7 +870,7 @@ func pathEndpointID(r *http.Request) (string, *apiError) {
 // putEndpoint registers the host that is about to serve the tunnel and tells it, in the
 // response, which relay URI to connect to.
 func (a *API) putEndpoint(w http.ResponseWriter, r *http.Request, c caller) *apiError {
-	tunnel, err := a.access(r, c, hostScopes)
+	tunnel, err := a.access(r, c, opHost)
 	if err != nil {
 		return err
 	}
@@ -864,7 +923,7 @@ func (a *API) putEndpoint(w http.ResponseWriter, r *http.Request, c caller) *api
 }
 
 func (a *API) deleteEndpoint(w http.ResponseWriter, r *http.Request, c caller) *apiError {
-	tunnel, err := a.access(r, c, hostScopes)
+	tunnel, err := a.access(r, c, opHost)
 	if err != nil {
 		return err
 	}

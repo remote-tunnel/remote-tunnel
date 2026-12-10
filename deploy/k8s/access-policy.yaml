@@ -1,0 +1,47 @@
+# Example access policies. Apply them in the namespace the tunnel server runs in:
+#
+#   kubectl apply -n remote-tunnel -f deploy/k8s/access-policy.yaml
+#
+# The same file works as the server's -access-policy-file with the memory store.
+# Policies only add access: owners keep theirs, and a tunnel's host stays the only one
+# that may serve it.
+
+# bob may open alice's workspace alice-dev from his editor.
+apiVersion: remote-tunnel.github.io/v1alpha1
+kind: AccessPolicy
+metadata:
+  name: share-alice-dev
+spec:
+  subjects:
+    - kind: User
+      name: bob@example.com
+  tunnels:
+    names: [alice-dev]
+  permissions: [connect]
+---
+# The ML team may open and change every workspace labeled team=ml (the operator copies
+# a Workspace's labels to its Tunnel).
+apiVersion: remote-tunnel.github.io/v1alpha1
+kind: AccessPolicy
+metadata:
+  name: ml-team
+spec:
+  subjects:
+    - kind: Group
+      name: ml-team
+  tunnels:
+    selector:
+      matchLabels: { team: ml }
+  permissions: [connect, update]
+---
+# With the server's -default-create=false (the chart's accessPolicies.defaultCreate:
+# false), only users a policy allows may create tunnels of their own.
+apiVersion: remote-tunnel.github.io/v1alpha1
+kind: AccessPolicy
+metadata:
+  name: developers-create
+spec:
+  subjects:
+    - kind: Group
+      name: developers
+  permissions: [create]

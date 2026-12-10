@@ -29,6 +29,7 @@ import (
 //
 // +kubebuilder:rbac:groups=remote-tunnel.github.io,resources=tunnels,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups=remote-tunnel.github.io,resources=tunnels/status,verbs=get;update
+// +kubebuilder:rbac:groups=remote-tunnel.github.io,resources=accesspolicies,verbs=get;list;watch
 
 // Store implements management.Store on Tunnel resources.
 type Store struct {
@@ -141,21 +142,18 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 	return nil
 }
 
-// ListByOwner implements management.Store. The owner is not a label, since user names
-// need not be valid label values, so the list is filtered here.
-func (s *Store) ListByOwner(ctx context.Context, owner string) ([]management.Tunnel, error) {
+// List implements management.Store.
+func (s *Store) List(ctx context.Context) ([]management.Tunnel, error) {
 	list := &v1alpha1.TunnelList{}
 	if err := s.client.List(ctx, list, client.InNamespace(s.namespace)); err != nil {
 		return nil, fmt.Errorf("listing Tunnels in %s: %w", s.namespace, err)
 	}
-	var owned []management.Tunnel
+	tunnels := make([]management.Tunnel, 0, len(list.Items))
 	for i := range list.Items {
-		if list.Items[i].Spec.Owner == owner {
-			owned = append(owned, toTunnel(&list.Items[i]))
-		}
+		tunnels = append(tunnels, toTunnel(&list.Items[i]))
 	}
-	slices.SortFunc(owned, func(a, b management.Tunnel) int { return cmp.Compare(a.ID, b.ID) })
-	return owned, nil
+	slices.SortFunc(tunnels, func(a, b management.Tunnel) int { return cmp.Compare(a.ID, b.ID) })
+	return tunnels, nil
 }
 
 // ServiceAccountUser is the user name Kubernetes authenticates a ServiceAccount token
@@ -173,6 +171,8 @@ func toTunnel(obj *v1alpha1.Tunnel) management.Tunnel {
 		Description: obj.Spec.Description,
 		Labels:      slices.Clone(obj.Spec.Labels),
 		Created:     obj.CreationTimestamp.UTC(),
+		// Owners are not labels, since user names need not be valid label values.
+		ObjectLabels: maps.Clone(obj.Labels),
 	}
 	if obj.Spec.Host != nil && obj.Spec.Host.ServiceAccount != "" {
 		tunnel.HostIdentity = ServiceAccountUser(obj.Namespace, obj.Spec.Host.ServiceAccount)

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -85,11 +86,14 @@ func (k *kubernetesSetup) tokenReview(audience string) (*kubeauth.TokenReview, e
 type controllers struct {
 	manager    ctrl.Manager
 	hostStatus *kubestore.HostStatusReconciler
+	// policies reads the AccessPolicies through the manager's cache; nil when their
+	// CRD is not installed.
+	policies *kubestore.Policies
 }
 
 // controllers prepares the controllers. The tunnel server must exist before they
 // start, and it needs the host status reconciler to report host changes to.
-func (k *kubernetesSetup) controllers() (*controllers, error) {
+func (k *kubernetesSetup) controllers(logger *slog.Logger) (*controllers, error) {
 	mgr, err := ctrl.NewManager(k.config, ctrl.Options{
 		Scheme: k.scheme,
 		Cache:  cache.Options{DefaultNamespaces: map[string]cache.Config{k.namespace: {}}},
@@ -103,10 +107,22 @@ func (k *kubernetesSetup) controllers() (*controllers, error) {
 	if err != nil {
 		return nil, fmt.Errorf("creating the controller manager: %w", err)
 	}
-	return &controllers{
+	c := &controllers{
 		manager:    mgr,
 		hostStatus: kubestore.NewHostStatusReconciler(mgr.GetClient(), nil, k.namespace),
-	}, nil
+	}
+	// Helm installs the CRDs of a chart but never adds new ones on upgrade, so a server
+	// upgraded without applying them runs without policies rather than not at all.
+	gvk := v1alpha1.GroupVersion.WithKind("AccessPolicy")
+	switch _, err := mgr.GetRESTMapper().RESTMapping(gvk.GroupKind(), gvk.Version); {
+	case meta.IsNoMatchError(err):
+		logger.Warn("the AccessPolicy CRD is not installed: access policies are off; apply the chart's crds/ and restart the server to turn them on")
+	case err != nil:
+		return nil, fmt.Errorf("looking up the AccessPolicy resource: %w", err)
+	default:
+		c.policies = kubestore.NewPolicies(mgr.GetCache(), k.namespace, logger)
+	}
+	return c, nil
 }
 
 // start runs the controllers for tunnelServer until ctx is done. It returns once the
@@ -119,6 +135,12 @@ func (c *controllers) start(ctx context.Context, logger *slog.Logger, tunnelServ
 	if err := kubestore.WatchDeletions(ctx, c.manager.GetCache(), tunnelServer.DisconnectHost); err != nil {
 		return err
 	}
+	if c.policies != nil {
+		// Start the informer now, so the first request finds the policies listed.
+		if _, err := c.manager.GetCache().GetInformer(ctx, &v1alpha1.AccessPolicy{}); err != nil {
+			return fmt.Errorf("watching AccessPolicies: %w", err)
+		}
+	}
 	go func() {
 		if err := c.manager.Start(ctx); err != nil {
 			logger.Error("the Tunnel controllers stopped", "err", err)
@@ -130,7 +152,7 @@ func (c *controllers) start(ctx context.Context, logger *slog.Logger, tunnelServ
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return fmt.Errorf("the Tunnels in namespace %s could not be listed within %s; check the server's role binding there",
+		return fmt.Errorf("the Tunnels and AccessPolicies in namespace %s could not be listed within %s; check the server's role binding there",
 			c.hostStatus.Namespace, cacheSyncTimeout)
 	}
 	return nil

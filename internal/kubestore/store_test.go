@@ -255,12 +255,21 @@ func TestDeleteAndList(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	owned, err := store.ListByOwner(ctx, "alice")
+	// Labels on the resource reach the tunnel, for access policy selectors.
+	labeled := getObject(t, c, "bob-dev")
+	labeled.Labels = map[string]string{"team": "ml"}
+	if err := c.Update(ctx, labeled); err != nil {
+		t.Fatal(err)
+	}
+	all, err := store.List(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(owned) != 2 || owned[0].ID != "a-dev" || owned[1].ID != "b-dev" {
-		t.Errorf("alice's tunnels = %+v", owned)
+	if len(all) != 3 || all[0].ID != "a-dev" || all[1].ID != "b-dev" || all[2].ID != "bob-dev" {
+		t.Errorf("tunnels = %+v", all)
+	}
+	if got := all[2].ObjectLabels["team"]; got != "ml" {
+		t.Errorf("bob-dev's object labels = %v", all[2].ObjectLabels)
 	}
 	if err := store.Delete(ctx, "a-dev"); err != nil {
 		t.Fatal(err)
