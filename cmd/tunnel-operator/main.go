@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/go-logr/logr"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -108,6 +109,17 @@ func run() error {
 			HostPath:      *agentHostPath,
 			TokenAudience: *tokenAudience,
 		},
+	}
+	// Helm installs the CRDs of a chart but never adds new ones on upgrade, so an
+	// operator upgraded without applying them runs, without spec.access.
+	gvk := v1alpha1.GroupVersion.WithKind("AccessPolicy")
+	switch _, err := mgr.GetRESTMapper().RESTMapping(gvk.GroupKind(), gvk.Version); {
+	case meta.IsNoMatchError(err):
+		logger.Warn("the AccessPolicy CRD is not installed: spec.access of Workspaces is not applied; apply the chart's crds/ and restart the operator")
+	case err != nil:
+		return fmt.Errorf("looking up the AccessPolicy resource: %w", err)
+	default:
+		reconciler.AccessPolicies = true
 	}
 	if err := reconciler.SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("setting up the Workspace controller: %w", err)

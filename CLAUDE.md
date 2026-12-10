@@ -99,7 +99,9 @@ WebSocket → host's SSH session ← agent's relay host WebSocket. Both ends onl
   when the hash of their generated spec changes or when they end (e.g. evicted). Workspaces must be in the server's
   namespace. `spec.vscode.server` becomes `-vscode-server-default`. A workspace's labels
   (except `app.kubernetes.io/*` and its workspace label) are its Tunnel's labels, for
-  access policy selectors. Status: `phase`,
+  access policy selectors. Each `spec.access` entry becomes an AccessPolicy
+  `<name>-access-<i>` owned by the Workspace (removed with its entry); without the CRD
+  at startup (`AccessPolicies` false) the `AccessApplied` condition says so. Status: `phase`,
   `Ready` and `StorageResized` conditions, `uri` (`ConnectURI`: with `-public-url` the
   authority is `vstunnel+<name>.<hex of
   {"server": url}>`, the format the extension's `src/authority.ts` parses; keep the two in

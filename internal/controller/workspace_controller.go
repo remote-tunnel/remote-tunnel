@@ -98,12 +98,17 @@ type WorkspaceReconciler struct {
 	// each Workspace's status.uri names it, so the link opens without the editor being
 	// signed in to that server first.
 	PublicURL string
+	// AccessPolicies says the AccessPolicy CRD is installed, so spec.access can be
+	// turned into AccessPolicies. Without it, workspaces that set spec.access say so in
+	// their AccessApplied condition.
+	AccessPolicies bool
 }
 
 // +kubebuilder:rbac:groups=remote-tunnel.github.io,resources=workspaces,verbs=get;list;watch
 // +kubebuilder:rbac:groups=remote-tunnel.github.io,resources=workspaces/status,verbs=get;update
 // +kubebuilder:rbac:groups=remote-tunnel.github.io,resources=workspaces/finalizers,verbs=update
 // +kubebuilder:rbac:groups=remote-tunnel.github.io,resources=tunnels,verbs=get;list;watch;create;update
+// +kubebuilder:rbac:groups=remote-tunnel.github.io,resources=accesspolicies,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;list;watch;create;update
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;create;update
@@ -117,13 +122,16 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return err
 	}
 	r.Agent = agent
-	return ctrl.NewControllerManagedBy(mgr).
+	builder := ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.Workspace{}).
 		Owns(&corev1.Pod{}).
 		Owns(&corev1.ServiceAccount{}).
 		Owns(&corev1.PersistentVolumeClaim{}).
-		Owns(&v1alpha1.Tunnel{}).
-		Complete(r)
+		Owns(&v1alpha1.Tunnel{})
+	if r.AccessPolicies {
+		builder = builder.Owns(&v1alpha1.AccessPolicy{})
+	}
+	return builder.Complete(r)
 }
 
 // conflictError reports an object the workspace needs that belongs to something else.
@@ -181,8 +189,22 @@ func (r *WorkspaceReconciler) reconcileObjects(ctx context.Context, ws *v1alpha1
 	if err != nil {
 		return observed{}, err
 	}
+	// Sharing comes last: a workspace runs whether or not it can be shared.
+	accessRefused, err := r.ensureAccessPolicies(ctx, ws)
+	var conflict conflictError
+	if errors.As(err, &conflict) {
+		// Removing the other policy sends no event here, so check again later.
+		accessRefused, err = err.Error(), nil
+		if requeue.RequeueAfter == 0 || requeue.RequeueAfter > conflictRecheck {
+			requeue.RequeueAfter = conflictRecheck
+		}
+	}
+	if err != nil {
+		return observed{}, err
+	}
 	status := podStatus(pod, tunnel)
 	status.resizeRefused = resizeRefused
+	status.accessRefused = accessRefused
 	return observed{status: status, requeue: requeue}, nil
 }
 
@@ -252,6 +274,59 @@ func (r *WorkspaceReconciler) ensureTunnel(ctx context.Context, ws *v1alpha1.Wor
 		return nil, fmt.Errorf("reconciling Tunnel %s: %w", tunnel.Name, err)
 	}
 	return tunnel, nil
+}
+
+func accessPolicyName(ws *v1alpha1.Workspace, index int) string {
+	return fmt.Sprintf("%s-access-%d", ws.Name, index)
+}
+
+// ensureAccessPolicies turns spec.access into AccessPolicies for the workspace's
+// tunnel, one per entry, and removes the ones of entries that are gone. It returns why
+// spec.access cannot be applied, if it cannot.
+func (r *WorkspaceReconciler) ensureAccessPolicies(ctx context.Context, ws *v1alpha1.Workspace) (refused string, err error) {
+	if !r.AccessPolicies {
+		if len(ws.Spec.Access) > 0 {
+			return "the AccessPolicy CRD is not installed; apply the chart's crds/ and restart the operator", nil
+		}
+		return "", nil
+	}
+	wanted := make(map[string]bool, len(ws.Spec.Access))
+	for i, access := range ws.Spec.Access {
+		policy := &v1alpha1.AccessPolicy{ObjectMeta: metav1.ObjectMeta{Name: accessPolicyName(ws, i), Namespace: ws.Namespace}}
+		wanted[policy.Name] = true
+		_, err := controllerutil.CreateOrUpdate(ctx, r.Client, policy, func() error {
+			if err := r.own(ws, policy, "AccessPolicy"); err != nil {
+				return err
+			}
+			permissions := make([]v1alpha1.AccessPolicyPermission, 0, len(access.Permissions))
+			for _, p := range access.Permissions {
+				permissions = append(permissions, v1alpha1.AccessPolicyPermission(p))
+			}
+			policy.Spec = v1alpha1.AccessPolicySpec{
+				Subjects:    slices.Clone(access.Subjects),
+				Tunnels:     &v1alpha1.AccessPolicyTunnels{Names: []string{ws.Name}},
+				Permissions: permissions,
+			}
+			return nil
+		})
+		if err != nil {
+			return "", fmt.Errorf("reconciling AccessPolicy %s: %w", policy.Name, err)
+		}
+	}
+	existing := &v1alpha1.AccessPolicyList{}
+	if err := r.Client.List(ctx, existing, client.InNamespace(ws.Namespace), client.MatchingLabels{WorkspaceLabel: ws.Name}); err != nil {
+		return "", fmt.Errorf("listing the workspace's AccessPolicies: %w", err)
+	}
+	for i := range existing.Items {
+		policy := &existing.Items[i]
+		if wanted[policy.Name] || !metav1.IsControlledBy(policy, ws) {
+			continue
+		}
+		if err := r.Client.Delete(ctx, policy); client.IgnoreNotFound(err) != nil {
+			return "", fmt.Errorf("deleting AccessPolicy %s: %w", policy.Name, err)
+		}
+	}
+	return "", nil
 }
 
 // tunnelLabels returns the labels of a workspace's tunnel: the workspace's own labels,
@@ -488,6 +563,8 @@ type statusUpdate struct {
 	podName string
 	// resizeRefused explains why the claim could not grow, if it could not.
 	resizeRefused string
+	// accessRefused explains why spec.access could not be applied, if it could not.
+	accessRefused string
 }
 
 func failed(reason, message string) statusUpdate {
@@ -576,6 +653,26 @@ func (r *WorkspaceReconciler) updateStatus(ctx context.Context, ws *v1alpha1.Wor
 		})
 	} else {
 		meta.RemoveStatusCondition(&status.Conditions, v1alpha1.WorkspaceConditionStorageResized)
+	}
+	switch {
+	case len(ws.Spec.Access) == 0:
+		meta.RemoveStatusCondition(&status.Conditions, v1alpha1.WorkspaceConditionAccessApplied)
+	case update.accessRefused != "":
+		meta.SetStatusCondition(&status.Conditions, metav1.Condition{
+			Type:               v1alpha1.WorkspaceConditionAccessApplied,
+			Status:             metav1.ConditionFalse,
+			Reason:             "AccessNotApplied",
+			Message:            truncate(update.accessRefused, 1024),
+			ObservedGeneration: ws.Generation,
+		})
+	default:
+		meta.SetStatusCondition(&status.Conditions, metav1.Condition{
+			Type:               v1alpha1.WorkspaceConditionAccessApplied,
+			Status:             metav1.ConditionTrue,
+			Reason:             "AccessPoliciesCreated",
+			Message:            fmt.Sprintf("%d AccessPolicies share the workspace", len(ws.Spec.Access)),
+			ObservedGeneration: ws.Generation,
+		})
 	}
 	if equality.Semantic.DeepEqual(ws.Status, status) {
 		return result, nil

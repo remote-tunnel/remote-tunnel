@@ -65,7 +65,7 @@ func newFixtureWith(t *testing.T, funcs interceptor.Funcs, objects ...client.Obj
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &fixture{t: t, client: c, r: &WorkspaceReconciler{Client: c, Scheme: scheme, Agent: agent}}
+	return &fixture{t: t, client: c, r: &WorkspaceReconciler{Client: c, Scheme: scheme, Agent: agent, AccessPolicies: true}}
 }
 
 func withStamping(funcs interceptor.Funcs) interceptor.Funcs {
@@ -281,6 +281,119 @@ func TestWorkspaceLabelsReachTheTunnel(t *testing.T) {
 	delete(want, "project")
 	if got := get(f, "alice-dev", &v1alpha1.Tunnel{}).Labels; !maps.Equal(got, want) {
 		t.Errorf("tunnel labels after the change = %v, want %v", got, want)
+	}
+}
+
+func TestWorkspaceAccess(t *testing.T) {
+	bob := v1alpha1.AccessPolicySubject{Kind: "User", Name: "bob@example.com"}
+	ml := v1alpha1.AccessPolicySubject{Kind: "Group", Name: "ml-team"}
+	ws := workspace("alice-dev", func(ws *v1alpha1.Workspace) {
+		ws.Spec.Access = []v1alpha1.WorkspaceAccess{
+			{Subjects: []v1alpha1.AccessPolicySubject{bob}, Permissions: []v1alpha1.WorkspacePermission{"connect"}},
+			{Subjects: []v1alpha1.AccessPolicySubject{ml}, Permissions: []v1alpha1.WorkspacePermission{"get", "update"}},
+		}
+	})
+	// A policy someone else made for the workspace, with its label: not the operator's.
+	handMade := &v1alpha1.AccessPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "alice-dev-extra", Namespace: ns, Labels: map[string]string{WorkspaceLabel: "alice-dev"}},
+		Spec:       v1alpha1.AccessPolicySpec{Subjects: []v1alpha1.AccessPolicySubject{ml}, Permissions: []v1alpha1.AccessPolicyPermission{"get"}},
+	}
+	f := newFixture(t, ws, handMade)
+	f.reconcile("alice-dev")
+
+	first := get(f, "alice-dev-access-0", &v1alpha1.AccessPolicy{})
+	if !metav1.IsControlledBy(first, ws) || first.Labels[WorkspaceLabel] != "alice-dev" ||
+		first.Spec.Tunnels == nil || !slices.Equal(first.Spec.Tunnels.Names, []string{"alice-dev"}) || first.Spec.Tunnels.Selector != nil ||
+		!slices.Equal(first.Spec.Subjects, []v1alpha1.AccessPolicySubject{bob}) ||
+		!slices.Equal(first.Spec.Permissions, []v1alpha1.AccessPolicyPermission{"connect"}) {
+		t.Errorf("first policy: %+v %+v", first.ObjectMeta, first.Spec)
+	}
+	second := get(f, "alice-dev-access-1", &v1alpha1.AccessPolicy{})
+	if !slices.Equal(second.Spec.Permissions, []v1alpha1.AccessPolicyPermission{"get", "update"}) {
+		t.Errorf("second policy: %+v", second.Spec)
+	}
+	applied := meta.FindStatusCondition(f.status("alice-dev").Conditions, v1alpha1.WorkspaceConditionAccessApplied)
+	if applied == nil || applied.Status != metav1.ConditionTrue {
+		t.Errorf("AccessApplied = %+v", applied)
+	}
+
+	// Entries changed and removed: the policies follow.
+	ws = get(f, "alice-dev", &v1alpha1.Workspace{})
+	ws.Spec.Access = ws.Spec.Access[:1]
+	ws.Spec.Access[0].Permissions = []v1alpha1.WorkspacePermission{"connect", "update"}
+	if err := f.client.Update(context.Background(), ws); err != nil {
+		t.Fatal(err)
+	}
+	f.reconcile("alice-dev")
+	if got := get(f, "alice-dev-access-0", &v1alpha1.AccessPolicy{}).Spec.Permissions; !slices.Equal(got, []v1alpha1.AccessPolicyPermission{"connect", "update"}) {
+		t.Errorf("changed permissions = %v", got)
+	}
+	if err := f.client.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: "alice-dev-access-1"}, &v1alpha1.AccessPolicy{}); !apierrors.IsNotFound(err) {
+		t.Errorf("the removed entry's policy is still there: %v", err)
+	}
+
+	// No access at all: no policies of the operator's, no condition.
+	ws = get(f, "alice-dev", &v1alpha1.Workspace{})
+	ws.Spec.Access = nil
+	if err := f.client.Update(context.Background(), ws); err != nil {
+		t.Fatal(err)
+	}
+	f.reconcile("alice-dev")
+	left := &v1alpha1.AccessPolicyList{}
+	if err := f.client.List(context.Background(), left, client.InNamespace(ns)); err != nil {
+		t.Fatal(err)
+	}
+	if len(left.Items) != 1 || left.Items[0].Name != "alice-dev-extra" {
+		t.Errorf("policies left: %v", left.Items)
+	}
+	if c := meta.FindStatusCondition(f.status("alice-dev").Conditions, v1alpha1.WorkspaceConditionAccessApplied); c != nil {
+		t.Errorf("AccessApplied without access: %+v", c)
+	}
+}
+
+func TestWorkspaceAccessConflict(t *testing.T) {
+	other := &v1alpha1.AccessPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "alice-dev-access-0", Namespace: ns},
+		Spec:       v1alpha1.AccessPolicySpec{Subjects: []v1alpha1.AccessPolicySubject{{Kind: "User", Name: "mallory"}}, Permissions: []v1alpha1.AccessPolicyPermission{"get"}},
+	}
+	f := newFixture(t, other, workspace("alice-dev", func(ws *v1alpha1.Workspace) {
+		ws.Spec.Access = []v1alpha1.WorkspaceAccess{{Subjects: []v1alpha1.AccessPolicySubject{{Kind: "User", Name: "bob"}}, Permissions: []v1alpha1.WorkspacePermission{"connect"}}}
+	}))
+	if result := f.reconcile("alice-dev"); result.RequeueAfter != conflictRecheck {
+		t.Errorf("a blocked share must be checked again: %+v", result)
+	}
+	// The workspace runs anyway; only sharing is blocked, and the other policy stays.
+	get(f, "alice-dev", &corev1.Pod{})
+	status := f.status("alice-dev")
+	applied := meta.FindStatusCondition(status.Conditions, v1alpha1.WorkspaceConditionAccessApplied)
+	if status.Phase == v1alpha1.WorkspaceFailed || applied == nil || applied.Status != metav1.ConditionFalse || !strings.Contains(applied.Message, "does not belong") {
+		t.Errorf("status: phase %s, AccessApplied %+v", status.Phase, applied)
+	}
+	if got := get(f, "alice-dev-access-0", &v1alpha1.AccessPolicy{}).Spec.Subjects[0].Name; got != "mallory" {
+		t.Errorf("the other policy was changed: subject %s", got)
+	}
+}
+
+func TestWorkspaceAccessWithoutTheCRD(t *testing.T) {
+	shared := workspace("alice-dev", func(ws *v1alpha1.Workspace) {
+		ws.Spec.Access = []v1alpha1.WorkspaceAccess{{Subjects: []v1alpha1.AccessPolicySubject{{Kind: "User", Name: "bob"}}, Permissions: []v1alpha1.WorkspacePermission{"get"}}}
+	})
+	f := newFixture(t, shared, workspace("bob-dev"))
+	f.r.AccessPolicies = false
+	f.reconcile("alice-dev")
+	f.reconcile("bob-dev")
+
+	// The workspace runs; only its sharing waits for the CRD.
+	status := f.status("alice-dev")
+	applied := meta.FindStatusCondition(status.Conditions, v1alpha1.WorkspaceConditionAccessApplied)
+	if applied == nil || applied.Status != metav1.ConditionFalse || !strings.Contains(applied.Message, "CRD is not installed") {
+		t.Errorf("AccessApplied = %+v", applied)
+	}
+	if status.Phase == v1alpha1.WorkspaceFailed {
+		t.Errorf("the workspace failed: %+v", status)
+	}
+	if c := meta.FindStatusCondition(f.status("bob-dev").Conditions, v1alpha1.WorkspaceConditionAccessApplied); c != nil {
+		t.Errorf("a workspace without access got %+v", c)
 	}
 }
 
