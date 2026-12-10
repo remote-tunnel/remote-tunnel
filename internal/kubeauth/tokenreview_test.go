@@ -3,6 +3,7 @@ package kubeauth
 import (
 	"errors"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -19,6 +20,8 @@ const (
 	goodJWT  = "aaa.bbb.ccc"
 	agentSA  = "system:serviceaccount:dev:agent"
 )
+
+var agentGroups = []string{"system:serviceaccounts", "system:serviceaccounts:dev", "system:authenticated"}
 
 // fakeAPIServer answers TokenReviews: goodJWT is valid for the audiences in validFor,
 // any other token is refused.
@@ -42,7 +45,7 @@ func fakeAPIServer(validFor []string, calls *int, failure error) *fake.Clientset
 			if len(granted) > 0 {
 				review.Status = authenticationv1.TokenReviewStatus{
 					Authenticated: true,
-					User:          authenticationv1.UserInfo{Username: agentSA},
+					User:          authenticationv1.UserInfo{Username: agentSA, Groups: agentGroups},
 					Audiences:     granted,
 				}
 			}
@@ -58,7 +61,8 @@ func authenticate(t *testing.T, a *TokenReview, header string) (string, error) {
 	if header != "" {
 		req.Header.Set("Authorization", header)
 	}
-	return a.Authenticate(req)
+	user, err := a.Authenticate(req)
+	return user.Name, err
 }
 
 func TestAcceptsTokensForTheAudience(t *testing.T) {
@@ -120,15 +124,15 @@ func TestAPIServerErrorsAreNotCredentialErrors(t *testing.T) {
 func TestChainWithStaticTokens(t *testing.T) {
 	calls := 0
 	review, _ := NewTokenReview(fakeAPIServer([]string{audience}, &calls, nil).AuthenticationV1().TokenReviews(), audience)
-	chain := management.Authenticators{management.StaticTokens{"alice-static-token": "alice"}, review}
+	chain := management.Authenticators{management.StaticTokens{"alice-static-token": {Name: "alice"}}, review}
 	req := httptest.NewRequest("GET", "/", nil)
 
 	req.Header.Set("Authorization", "Bearer alice-static-token")
-	if user, err := chain.Authenticate(req); err != nil || user != "alice" {
+	if user, err := chain.Authenticate(req); err != nil || user.Name != "alice" {
 		t.Errorf("static token: %q, %v", user, err)
 	}
 	req.Header.Set("Authorization", "Bearer "+goodJWT)
-	if user, err := chain.Authenticate(req); err != nil || user != agentSA {
+	if user, err := chain.Authenticate(req); err != nil || user.Name != agentSA || !slices.Equal(user.Groups, agentGroups) {
 		t.Errorf("service account token: %q, %v", user, err)
 	}
 	req.Header.Set("Authorization", "Bearer nobody")
@@ -145,7 +149,7 @@ func TestCacheStaysBounded(t *testing.T) {
 	for i := range maxCacheEntries + 5 {
 		var key [32]byte
 		key[0], key[1], key[2] = byte(i), byte(i>>8), byte(i>>16)
-		a.remember(key, "u")
+		a.remember(key, management.UserInfo{Name: "u"})
 	}
 	if len(a.cache) > maxCacheEntries {
 		t.Errorf("cache grew to %d entries", len(a.cache))

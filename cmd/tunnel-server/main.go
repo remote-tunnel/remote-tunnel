@@ -24,6 +24,7 @@ import (
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/remote-tunnel/remote-tunnel/internal/management"
+	"github.com/remote-tunnel/remote-tunnel/internal/oidcauth"
 	"github.com/remote-tunnel/remote-tunnel/internal/server"
 	"github.com/remote-tunnel/remote-tunnel/internal/token"
 )
@@ -53,15 +54,24 @@ func run() error {
 		storeKind     = flag.String("store", "memory", "where tunnels are kept: memory, or kubernetes for Tunnel resources")
 		namespace     = flag.String("namespace", "", "namespace of the Tunnel resources with -store kubernetes; defaults to the server pod's namespace")
 		tokenAudience = flag.String("token-review-audience", "", "also accept Kubernetes tokens issued for this audience, checked with the TokenReview API, e.g. remote-tunnel")
+
+		oidc oidcFlags
 	)
+	flag.StringVar(&oidc.issuerURL, "oidc-issuer-url", "", "also accept ID tokens of this OpenID Connect issuer, e.g. https://dex.example.com")
+	flag.StringVar(&oidc.clientID, "oidc-client-id", "", "client ID that must be in the audience of ID tokens (required with -oidc-issuer-url)")
+	flag.StringVar(&oidc.usernameClaim, "oidc-username-claim", oidcauth.DefaultUsernameClaim, "ID token claim that names the user; with email, email_verified must be true")
+	flag.StringVar(&oidc.groupsClaim, "oidc-groups-claim", "", "ID token claim with the user's groups")
+	flag.StringVar(&oidc.requiredGroups, "oidc-required-groups", "", "comma-separated groups; OIDC users must be in one of them (needs -oidc-groups-claim)")
+	flag.StringVar(&oidc.caFile, "oidc-ca-file", "", "PEM bundle of CAs to trust for the issuer, besides the system roots")
+	flag.StringVar(&oidc.scopes, "oidc-scopes", defaultOIDCScopes, "comma-separated scopes clients request when signing in")
 	flag.Parse()
 	if *publicURL == "" {
 		flag.Usage()
 		return errors.New("-public-url is required")
 	}
-	if *usersFile == "" && *tokenAudience == "" {
+	if *usersFile == "" && *tokenAudience == "" && oidc.issuerURL == "" {
 		flag.Usage()
-		return errors.New("-users-file or -token-review-audience is required, or no one could sign in")
+		return errors.New("-users-file, -token-review-audience or -oidc-issuer-url is required, or no one could sign in")
 	}
 
 	level := slog.LevelInfo
@@ -75,9 +85,20 @@ func run() error {
 	defer stop()
 
 	var authenticators management.Authenticators
+	// OIDC goes first: it only looks at JWTs of its issuer and leaves ServiceAccount
+	// tokens to TokenReview without contacting anyone.
+	oidcAuthenticator, oidcSettings, err := oidc.setup(logger)
+	if err != nil {
+		return err
+	}
+	if oidcAuthenticator != nil {
+		authenticators = append(authenticators, oidcAuthenticator)
+		// An unreachable issuer must not keep static users and agents out, so the
+		// server starts at once and OIDC sign-ins work once the issuer answers.
+		go func() { _ = oidcAuthenticator.Run(ctx) }()
+	}
 	users := management.StaticTokens{}
 	if *usersFile != "" {
-		var err error
 		if users, err = loadUsers(*usersFile); err != nil {
 			return err
 		}
@@ -127,6 +148,7 @@ func run() error {
 		Store:         store,
 		ClusterID:     *clusterID,
 		OnHostChange:  onHostChange,
+		OIDC:          oidcSettings,
 
 		RelayURLFromRequest: *relayFromHost,
 		Logger:              logger,
@@ -148,7 +170,7 @@ func run() error {
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpServer.ListenAndServe() }()
 	logger.Info("tunnel server listening", "listen", *listen, "public-url", *publicURL,
-		"users", len(users), "store", *storeKind, "token-review-audience", *tokenAudience)
+		"users", len(users), "store", *storeKind, "token-review-audience", *tokenAudience, "oidc-issuer-url", oidc.issuerURL)
 
 	select {
 	case err := <-serveErr:
@@ -166,10 +188,10 @@ func run() error {
 
 // loadUsers reads the users file:
 //
-//	{"users": [{"name": "alice", "token": "<secret>"}]}
+//	{"users": [{"name": "alice", "token": "<secret>", "groups": ["dev"]}]}
 //
-// The tokens are bearer credentials for the management API. Keep the file out of
-// version control and readable only by the server.
+// Groups are optional. The tokens are bearer credentials for the management API. Keep
+// the file out of version control and readable only by the server.
 func loadUsers(path string) (management.StaticTokens, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -177,8 +199,9 @@ func loadUsers(path string) (management.StaticTokens, error) {
 	}
 	var file struct {
 		Users []struct {
-			Name  string `json:"name"`
-			Token string `json:"token"`
+			Name   string   `json:"name"`
+			Token  string   `json:"token"`
+			Groups []string `json:"groups"`
 		} `json:"users"`
 	}
 	if err := json.Unmarshal(data, &file); err != nil {
@@ -189,13 +212,16 @@ func loadUsers(path string) (management.StaticTokens, error) {
 		if user.Name == "" {
 			return nil, fmt.Errorf("users file %s: entry %d has no name", path, i)
 		}
+		if reserved := management.ReservedName(user.Name, user.Groups); reserved != "" {
+			return nil, fmt.Errorf("users file %s: %q of %q starts with %q, which is reserved for Kubernetes", path, reserved, user.Name, management.ReservedPrefix)
+		}
 		if len(user.Token) < minUserToken {
 			return nil, fmt.Errorf("users file %s: the token of %q is shorter than %d characters", path, user.Name, minUserToken)
 		}
 		if _, duplicate := users[user.Token]; duplicate {
 			return nil, fmt.Errorf("users file %s: the token of %q is used by another entry", path, user.Name)
 		}
-		users[user.Token] = user.Name
+		users[user.Token] = management.UserInfo{Name: user.Name, Groups: user.Groups}
 	}
 	if len(users) == 0 {
 		return nil, fmt.Errorf("users file %s defines no users", path)

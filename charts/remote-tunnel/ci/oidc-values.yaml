@@ -1,0 +1,13 @@
+# Users sign in with an OpenID Connect provider with a private CA; agents still use
+# ServiceAccount tokens.
+server:
+  publicURL: https://tunnel.example.com
+  oidc:
+    issuerURL: https://dex.example.com
+    clientID: remote-tunnel
+    groupsClaim: groups
+    requiredGroups: [developers, ml]
+    caBundle: |
+      -----BEGIN CERTIFICATE-----
+      MIIBdTCCARugAwIBAgIUZXhhbXBsZSBjYSBmb3IgdGVzdHMwCgYIKoZIzj0EAwIw
+      -----END CERTIFICATE-----

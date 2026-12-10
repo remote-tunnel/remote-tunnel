@@ -53,7 +53,7 @@ func quietLogger() *slog.Logger {
 // startServer runs the real tunnel server on a loopback port and returns its base URL.
 func startServer(t *testing.T) string {
 	t.Helper()
-	return startServerWith(t, nil, management.StaticTokens{testUserToken: "tester", otherToken: "other"})
+	return startServerWith(t, nil, management.StaticTokens{testUserToken: {Name: "tester"}, otherToken: {Name: "other"}})
 }
 
 // startServerWith runs the real tunnel server with the given store (nil for a fresh
@@ -565,7 +565,7 @@ func TestRunRetriesWhileTheServerIsDown(t *testing.T) {
 
 	tunnelServer, err := server.New(server.Config{
 		PublicURL:     baseURL,
-		Authenticator: management.StaticTokens{testUserToken: "tester"},
+		Authenticator: management.StaticTokens{testUserToken: {Name: "tester"}},
 		SigningKey:    bytes.Repeat([]byte{9}, token.MinKeySize),
 		PingInterval:  -1,
 		Logger:        quietLogger(),
@@ -596,8 +596,8 @@ func TestManagedTunnel(t *testing.T) {
 	const agentIdentity = "system:serviceaccount:dev:agent"
 	store := management.NewMemoryStore()
 	baseURL := startServerWith(t, store, management.StaticTokens{
-		testUserToken:          "tester",
-		"agent-sa-token-12345": agentIdentity,
+		testUserToken:          {Name: "tester"},
+		"agent-sa-token-12345": {Name: agentIdentity},
 	})
 	echoPort, hiddenPort := startEcho(t), startEcho(t)
 	tokenFile := filepath.Join(t.TempDir(), "token")

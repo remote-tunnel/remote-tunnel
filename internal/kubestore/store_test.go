@@ -284,7 +284,7 @@ func TestManagementAPIOnKubernetesStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	api, err := management.New(management.Config{
-		Authenticator: management.StaticTokens{"alice-token-123456": "alice"},
+		Authenticator: management.StaticTokens{"alice-token-123456": {Name: "alice"}},
 		Store:         store,
 		Signer:        signer,
 		RelayURL:      "ws://relay.test",

@@ -18,8 +18,8 @@ extension.
 
 > **Status:** early and experimental; the `v1alpha1` APIs may change. The server keeps
 > tunnels in memory (lost on restart) or, in Kubernetes, in `Tunnel` resources. Editor
-> users sign in with static tokens from a users file; agents in pods use ServiceAccount
-> tokens. The server runs as a single process: hosts connect to one relay, so it does
+> users sign in with static tokens from a users file or, in the browser, with an OpenID
+> Connect provider; agents in pods use ServiceAccount tokens. The server runs as a single process: hosts connect to one relay, so it does
 > not scale out yet.
 
 ## How it works
@@ -155,6 +155,15 @@ spec:
   `-token-file` pointing at a projected ServiceAccount token for that audience, and may
   serve the Tunnel whose `spec.host.serviceAccount` names its ServiceAccount, but not
   change or delete it, nor its ports.
+- `-oidc-issuer-url https://dex.example.com -oidc-client-id remote-tunnel` also accepts
+  ID tokens of that OpenID Connect provider. Users are named by the `email` claim
+  (`-oidc-username-claim`; the address must be verified) and get groups from
+  `-oidc-groups-claim`; `-oidc-required-groups` admits only members of the groups
+  listed, and `-oidc-ca-file` trusts a private CA. Names and groups starting with
+  `system:` are refused, there and in the users file. The server starts even when
+  the provider is down, and takes OIDC sign-ins once it answers. Clients read the
+  provider and client ID from `GET /.well-known/remote-tunnel`. See
+  [the design](docs/design/oidc-rbac.md).
 - A managed agent reads the tunnel's ports when it connects; after changing
   `spec.ports`, restart the agent (or its pod) to expose the new set.
 - Each Tunnel's `HostConnected` condition tells whether a host is connected
@@ -281,7 +290,8 @@ helm install remote-tunnel charts/remote-tunnel --namespace remote-tunnel --crea
 
 - Editor users come from `server.auth.users` or a Secret named by
   `server.auth.existingSecret` (key `users.json`); agents in workspace pods use
-  ServiceAccount tokens (`server.auth.tokenReview`).
+  ServiceAccount tokens (`server.auth.tokenReview`). OIDC is off unless
+  `server.oidc.issuerURL` is set; `server.oidc.caBundle` holds a private CA.
 - The token signing key is generated at install and kept on upgrades, unless
   `server.signingKey.existingSecret` names one. When the chart is only rendered
   (`helm template`, or a GitOps tool that renders it), name an existing Secret: a
@@ -362,6 +372,7 @@ are current) and `make chart-lint`.
 | `internal/controlproto` | VS Code CLI control protocol messages |
 | `internal/mgmtclient`, `internal/wsstream`, `internal/server` | Client of the management API, WebSocket streams, server assembly |
 | `api/v1alpha1`, `internal/kubestore`, `internal/kubeauth` | Tunnel and Workspace types, the Kubernetes store, TokenReview authentication |
+| `internal/oidcauth` | Authentication with ID tokens of an OpenID Connect provider |
 | `internal/controller` | The operator's Workspace controller |
 | `config/`, `charts/remote-tunnel` | Generated CRDs and RBAC, the Helm chart |
 | `deploy/k8s` | An example Workspace, the development setup's manifests |

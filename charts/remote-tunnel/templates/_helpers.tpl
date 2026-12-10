@@ -102,15 +102,48 @@ Image of a binary; pass a dict with "ctx", "binary" (tunnel-server, ...) and "im
 {{- if and (eq .Values.server.expose "Ingress") (not .Values.server.ingress.host) -}}
 {{- fail "server.ingress.host is required with server.expose Ingress" -}}
 {{- end -}}
-{{- if and (not (include "remote-tunnel.hasUsers" .)) (not .Values.server.auth.tokenReview.enabled) -}}
-{{- fail "no one could sign in: set server.auth.users or server.auth.existingSecret, or enable server.auth.tokenReview" -}}
+{{- if not (or (include "remote-tunnel.hasUsers" .) .Values.server.auth.tokenReview.enabled .Values.server.oidc.issuerURL) -}}
+{{- fail "no one could sign in: set server.auth.users or server.auth.existingSecret, server.oidc.issuerURL, or enable server.auth.tokenReview" -}}
 {{- end -}}
 {{- range .Values.server.auth.users -}}
 {{- if or (not .name) (lt (len (.token | default "")) 16) -}}
 {{- fail "every entry of server.auth.users needs a name and a token of at least 16 characters" -}}
 {{- end -}}
 {{- end -}}
+{{- range .Values.server.auth.users -}}
+{{- if or (hasPrefix "system:" .name) (has true (include "remote-tunnel.systemGroups" .groups | fromJsonArray)) -}}
+{{- fail "names and groups in server.auth.users must not start with system:, which Kubernetes reserves" -}}
+{{- end -}}
+{{- end -}}
+{{- with .Values.server.oidc -}}
+{{- if .issuerURL -}}
+{{- if not .clientID -}}
+{{- fail "server.oidc.clientID is required with server.oidc.issuerURL" -}}
+{{- end -}}
+{{- if not (or (hasPrefix "https://" .issuerURL) (and .allowInsecureIssuer (hasPrefix "http://" .issuerURL))) -}}
+{{- fail "server.oidc.issuerURL must be an https:// URL (set server.oidc.allowInsecureIssuer for an http:// development provider)" -}}
+{{- end -}}
+{{- if and .requiredGroups (not .groupsClaim) -}}
+{{- fail "server.oidc.requiredGroups needs server.oidc.groupsClaim, or no OIDC user would be admitted" -}}
+{{- end -}}
+{{- if not (has "openid" .scopes) -}}
+{{- fail "server.oidc.scopes must include openid" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- if and .Values.operator.enabled (not .Values.server.auth.tokenReview.enabled) -}}
 {{- fail "the operator's agents authenticate with ServiceAccount tokens: enable server.auth.tokenReview" -}}
 {{- end -}}
+{{- end -}}
+
+{{/* Whether the server gets a CA bundle for the OIDC issuer: non-empty when it does. */}}
+{{- define "remote-tunnel.oidcCA" -}}
+{{- if and .Values.server.oidc.issuerURL .Values.server.oidc.caBundle -}}true{{- end -}}
+{{- end -}}
+
+{{/* A JSON list with true for each of the given groups that starts with system:. */}}
+{{- define "remote-tunnel.systemGroups" -}}
+{{- $flags := list -}}
+{{- range . -}}{{- $flags = append $flags (hasPrefix "system:" .) -}}{{- end -}}
+{{- toJson $flags -}}
 {{- end -}}

@@ -3,6 +3,8 @@ module github.com/remote-tunnel/remote-tunnel
 go 1.27.4
 
 require (
+	github.com/coreos/go-oidc/v3 v3.17.0
+	github.com/go-jose/go-jose/v4 v4.1.3
 	github.com/go-logr/logr v1.4.3
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
 	github.com/vmihailenco/msgpack/v5 v5.4.1

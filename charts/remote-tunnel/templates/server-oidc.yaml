@@ -1,0 +1,11 @@
+{{- if include "remote-tunnel.oidcCA" . }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "remote-tunnel.server.name" . }}-oidc-ca
+  labels:
+    {{- include "remote-tunnel.labels" (dict "ctx" . "component" "server") | nindent 4 }}
+data:
+  ca.crt: |
+    {{- .Values.server.oidc.caBundle | nindent 4 }}
+{{- end }}

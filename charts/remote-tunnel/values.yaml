@@ -45,7 +45,8 @@ server:
       enabled: true
       audience: remote-tunnel
     # Users of editors. Either name a Secret with a users.json key:
-    #   {"users": [{"name": "alice", "token": "<at least 16 characters>"}]}
+    #   {"users": [{"name": "alice", "token": "<at least 16 characters>", "groups": ["dev"]}]}
+    # Groups are optional. Names and groups must not start with "system:".
     existingSecret: ""
     # or list them here and the chart stores them in a Secret. The server reads them at
     # startup: users listed here restart it when they change; after changing the
@@ -53,6 +54,34 @@ server:
     users: []
     #  - name: alice
     #    token: change-me-to-a-long-random-token
+    #    groups: [dev]
+
+  # Sign-in with an OpenID Connect provider (Dex, Keycloak, Okta, Entra ID, ...). Off
+  # while issuerURL is empty. Register a public client (no secret) that allows loopback
+  # redirect URIs (http://127.0.0.1/callback on any port) and the authorization code
+  # flow with PKCE; the extension signs in with it and sends the ID token. The server
+  # must reach the issuer, and starts without it, taking OIDC sign-ins once it answers.
+  oidc:
+    issuerURL: ""
+    # Client ID of that client; must be in the ID tokens' audience. Required with an
+    # issuer.
+    clientID: ""
+    # Claim that names the user, e.g. in a Workspace's spec.owner. With email (the
+    # default) the provider must report the address as verified.
+    usernameClaim: email
+    # Claim with the user's groups; empty: OIDC users have no groups.
+    groupsClaim: ""
+    # Admit only users in one of these groups. Needs groupsClaim.
+    requiredGroups: []
+    # PEM bundle of CAs to trust for the issuer besides the system roots, for a
+    # provider with a private CA.
+    caBundle: ""
+    # Scopes the extension requests. offline_access gets a refresh token, so users do
+    # not sign in again whenever the ID token expires.
+    scopes: [openid, email, profile, offline_access]
+    # Allow an http:// issuer. For development providers only: tokens and keys travel
+    # unencrypted.
+    allowInsecureIssuer: false
 
   # Key that signs tunnel access tokens. Without an existing Secret (key signing-key,
   # base64-encoded, at least 32 bytes), the chart generates one at install and keeps

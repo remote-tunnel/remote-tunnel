@@ -21,6 +21,10 @@ spec:
       annotations:
         # Restart when the users change, since the server reads them at startup.
         checksum/users: {{ toJson .Values.server.auth | sha256sum }}
+        {{- if include "remote-tunnel.oidcCA" . }}
+        # and when the OIDC CA bundle changes.
+        checksum/oidc-ca: {{ .Values.server.oidc.caBundle | sha256sum }}
+        {{- end }}
         {{- with .Values.server.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -47,6 +51,23 @@ spec:
             {{- end }}
             {{- if .Values.server.auth.tokenReview.enabled }}
             - -token-review-audience={{ .Values.server.auth.tokenReview.audience }}
+            {{- end }}
+            {{- with .Values.server.oidc }}
+            {{- if .issuerURL }}
+            - -oidc-issuer-url={{ .issuerURL }}
+            - -oidc-client-id={{ .clientID }}
+            - -oidc-username-claim={{ .usernameClaim }}
+            {{- with .groupsClaim }}
+            - -oidc-groups-claim={{ . }}
+            {{- end }}
+            {{- with .requiredGroups }}
+            - -oidc-required-groups={{ join "," . }}
+            {{- end }}
+            {{- if .caBundle }}
+            - -oidc-ca-file=/etc/remote-tunnel/oidc/ca.crt
+            {{- end }}
+            - -oidc-scopes={{ join "," .scopes }}
+            {{- end }}
             {{- end }}
             {{- if .Values.server.relayURLFromRequest }}
             - -relay-url-from-request
@@ -83,6 +104,11 @@ spec:
               mountPath: /etc/remote-tunnel/users
               readOnly: true
             {{- end }}
+            {{- if include "remote-tunnel.oidcCA" . }}
+            - name: oidc-ca
+              mountPath: /etc/remote-tunnel/oidc
+              readOnly: true
+            {{- end }}
             {{- include "remote-tunnel.devVolumeMount" . | nindent 12 }}
       volumes:
         - name: signing-key
@@ -98,6 +124,14 @@ spec:
             items:
               - key: users.json
                 path: users.json
+        {{- end }}
+        {{- if include "remote-tunnel.oidcCA" . }}
+        - name: oidc-ca
+          configMap:
+            name: {{ include "remote-tunnel.server.name" . }}-oidc-ca
+            items:
+              - key: ca.crt
+                path: ca.crt
         {{- end }}
         {{- include "remote-tunnel.devVolume" . | nindent 8 }}
       {{- with .Values.server.nodeSelector }}
