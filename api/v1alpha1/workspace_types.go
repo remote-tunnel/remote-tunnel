@@ -75,7 +75,39 @@ type WorkspaceSpec struct {
 	// +listType=map
 	// +listMapKey=port
 	Ports []TunnelPort `json:"ports,omitempty"`
+
+	// Access shares the workspace with users and groups besides its owner. The
+	// operator turns each entry into an AccessPolicy for the workspace's tunnel, owned
+	// by the workspace, so whoever may change the Workspace decides who it is shared
+	// with.
+	// +optional
+	// +kubebuilder:validation:MaxItems=16
+	// +listType=atomic
+	Access []WorkspaceAccess `json:"access,omitempty"`
 }
+
+// WorkspaceAccess grants users and groups permissions on a workspace's tunnel.
+type WorkspaceAccess struct {
+	// Subjects are who is granted access.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=64
+	// +listType=atomic
+	Subjects []AccessPolicySubject `json:"subjects"`
+
+	// Permissions are what they may do: get (see the workspace), connect (open it
+	// from an editor), update (change its tunnel and ports) and delete (delete its
+	// tunnel, which the operator then creates again). connect, update and delete
+	// include get.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=4
+	// +listType=set
+	Permissions []WorkspacePermission `json:"permissions"`
+}
+
+// WorkspacePermission is a permission a workspace can share: those of
+// AccessPolicyPermission that apply to one tunnel.
+// +kubebuilder:validation:Enum=get;connect;update;delete
+type WorkspacePermission string
 
 // WorkspaceStorage describes the PersistentVolumeClaim of a workspace.
 type WorkspaceStorage struct {
@@ -138,6 +170,10 @@ const (
 	// refuses to grow the workspace's claim to spec.storage.size, for example because
 	// its storage class cannot expand volumes.
 	WorkspaceConditionStorageResized = "StorageResized"
+	// WorkspaceConditionAccessApplied is present while spec.access is set: true once
+	// its AccessPolicies exist, false if they cannot be created, for example because
+	// the AccessPolicy CRD is not installed.
+	WorkspaceConditionAccessApplied = "AccessApplied"
 )
 
 // WorkspaceStatus is the observed state of a workspace, maintained by the operator.

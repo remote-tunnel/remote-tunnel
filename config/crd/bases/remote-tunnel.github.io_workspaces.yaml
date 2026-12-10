@@ -63,6 +63,69 @@ spec:
           spec:
             description: WorkspaceSpec is the desired state of a development environment.
             properties:
+              access:
+                description: |-
+                  Access shares the workspace with users and groups besides its owner. The
+                  operator turns each entry into an AccessPolicy for the workspace's tunnel, owned
+                  by the workspace, so whoever may change the Workspace decides who it is shared
+                  with.
+                items:
+                  description: WorkspaceAccess grants users and groups permissions
+                    on a workspace's tunnel.
+                  properties:
+                    permissions:
+                      description: |-
+                        Permissions are what they may do: get (see the workspace), connect (open it
+                        from an editor), update (change its tunnel and ports) and delete (delete its
+                        tunnel, which the operator then creates again). connect, update and delete
+                        include get.
+                      items:
+                        description: |-
+                          WorkspacePermission is a permission a workspace can share: those of
+                          AccessPolicyPermission that apply to one tunnel.
+                        enum:
+                        - get
+                        - connect
+                        - update
+                        - delete
+                        type: string
+                      maxItems: 4
+                      minItems: 1
+                      type: array
+                      x-kubernetes-list-type: set
+                    subjects:
+                      description: Subjects are who is granted access.
+                      items:
+                        description: |-
+                          AccessPolicySubject is a user or a group, as the tunnel server's authenticators name
+                          them.
+                        properties:
+                          kind:
+                            description: Kind is User or Group.
+                            enum:
+                            - User
+                            - Group
+                            type: string
+                          name:
+                            description: Name of the user or group.
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                        required:
+                        - kind
+                        - name
+                        type: object
+                      maxItems: 64
+                      minItems: 1
+                      type: array
+                      x-kubernetes-list-type: atomic
+                  required:
+                  - permissions
+                  - subjects
+                  type: object
+                maxItems: 16
+                type: array
+                x-kubernetes-list-type: atomic
               args:
                 description: Args are the arguments of Command.
                 items:

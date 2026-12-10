@@ -172,6 +172,9 @@ spec:
   workspaces by team. `-default-create=false` lets only users a policy allows create
   tunnels; with `-store memory`, `-access-policy-file` reads the same resources from a
   file. Examples: [`deploy/k8s/access-policy.yaml`](deploy/k8s/access-policy.yaml).
+  A Workspace can also be shared from its own `spec.access`; the operator turns each
+  entry into an `AccessPolicy` for that workspace, owned by it (see
+  [`deploy/k8s/example.yaml`](deploy/k8s/example.yaml)).
 - A managed agent reads the tunnel's ports when it connects; after changing
   `spec.ports`, restart the agent (or its pod) to expose the new set.
 - Each Tunnel's `HostConnected` condition tells whether a host is connected

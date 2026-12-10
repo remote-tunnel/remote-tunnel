@@ -1,7 +1,7 @@
 # OIDC sign-in and access policies
 
 Status: phase 1 is implemented (server, chart and extension); phase 2 is implemented
-in the server, the operator and the chart.
+in the server, the operator and the chart, with `spec.access` on Workspaces.
 
 This document plans two changes to who may use the tunnel server:
 
@@ -275,10 +275,34 @@ policies only add access.
 - kubestore: policies picked up and dropped through the cache.
 - Operator: labels copied to the Tunnel, reserved labels not overridden.
 
+### Sharing a workspace
+
+`spec.access` on a Workspace lets whoever may change the Workspace share it, without
+access to `AccessPolicy` resources:
+
+```yaml
+spec:
+  access:
+    - subjects: [{kind: User, name: bob@example.com}]
+      permissions: [connect]
+```
+
+- Each entry becomes an `AccessPolicy` named `<workspace>-access-<index>`, for the
+  workspace's tunnel only (`tunnels.names`), with the workspace label and the Workspace
+  as controller, so deleting the Workspace deletes them. The operator updates them
+  with the entries and deletes those of removed entries; it leaves policies it did not
+  create alone, and does not take over one of the same name. Sharing never stops the
+  workspace: problems show in the `AccessApplied` condition.
+- Permissions are `get`, `connect`, `update` and `delete`; `create` concerns no
+  tunnel. The operator's role gains `accesspolicies` (create, update, delete).
+- The `AccessApplied` condition is present while `spec.access` is set. Without the
+  CRD at startup the operator runs, and that condition is false.
+- Whoever may change a Workspace may share it, as they may already change its
+  `spec.owner`: Kubernetes RBAC on `workspaces` decides both. The admission policy
+  below would narrow it to the owner.
+
 ### Later
 
-- `spec.access` on a Workspace, from which the operator creates an `AccessPolicy` owned
-  by the Workspace, so owners can share without access to `AccessPolicy` resources.
 - A ValidatingAdmissionPolicy that lets only the user named in `spec.owner` (or an
   administrator) create a Workspace. It needs the API server to use the same identity
   provider and user names.

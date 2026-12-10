@@ -61,3 +61,16 @@ spec:
     - port: 3000
       name: web
       protocol: http
+
+  # Optional: share the workspace. The operator turns each entry into an AccessPolicy
+  # for this workspace's tunnel (needs the AccessPolicy CRD). Permissions: get,
+  # connect, update, delete; connect, update and delete include get.
+  # access:
+  #   - subjects:
+  #       - kind: User
+  #         name: bob@example.com
+  #     permissions: [connect]
+  #   - subjects:
+  #       - kind: Group
+  #         name: ml-team
+  #     permissions: [get]

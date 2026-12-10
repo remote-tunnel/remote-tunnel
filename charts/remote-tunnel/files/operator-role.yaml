@@ -47,6 +47,17 @@ rules:
 - apiGroups:
   - remote-tunnel.github.io
   resources:
+  - accesspolicies
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - update
+  - watch
+- apiGroups:
+  - remote-tunnel.github.io
+  resources:
   - tunnels
   verbs:
   - create
