@@ -1,6 +1,7 @@
 # OIDC sign-in and access policies
 
-Status: phase 1 is implemented (server, chart and extension); phase 2 is not.
+Status: phase 1 is implemented (server, chart and extension); phase 2 is implemented
+in the server, the operator and the chart.
 
 This document plans two changes to who may use the tunnel server:
 
@@ -208,9 +209,13 @@ Permissions:
 |---|---|---|
 | `get` | read the tunnel and its ports; see it in lists | `inspect` |
 | `connect` | obtain a connect token | `connect` |
-| `update` | change the tunnel and its ports | `manage`, `manage:ports` |
-| `delete` | delete the tunnel | `manage` |
+| `update` | change the tunnel and its ports | `manage:ports` |
+| `delete` | delete the tunnel | |
 | `create` | create tunnels (ignores `tunnels`) | |
+
+`connect`, `update` and `delete` include `get`: none of them is of use on a tunnel that
+cannot be read (the extension reads a tunnel before asking for a connect token). A
+`manage` token both changes and deletes a tunnel, so it takes `update` and `delete`.
 
 Serving a tunnel is not a permission: only the identity in the Tunnel's `spec.host`
 may host it, so a policy cannot let a user impersonate an agent.
@@ -231,9 +236,12 @@ A request is allowed if any of these holds, checked in order:
    matches the tunnel and grants the permission.
 
 Otherwise the server answers 404, as today, so that tunnels the caller may not see stay
-hidden. There are no deny rules: policies only add access.
+hidden; a tunnel the caller may read but not change gets 403. There are no deny rules:
+policies only add access.
 
 - **Listing** returns the caller's tunnels and every tunnel a policy lets them `get`.
+  Tokens asked for in a listing are left out of the tunnels whose permissions do not
+  cover them, instead of failing the listing.
 - **Creating** needs `create`. The server flag `-default-create` (default `true`) grants
   it to every authenticated user, which keeps today's behavior in every deployment,
   with or without the chart and with either store. With `-default-create=false` only
@@ -251,7 +259,11 @@ hidden. There are no deny rules: policies only add access.
   file, evaluated by the same code.
 - The operator copies a Workspace's own labels onto the Tunnel it creates, except the
   ones it sets itself (`app.kubernetes.io/*` and its workspace label), so a selector can
-  pick workspaces by team or project.
+  pick workspaces by team or project. The Workspace decides its Tunnel's labels: labels
+  put on the Tunnel otherwise are removed.
+- Helm does not add new CRDs on upgrade. A server whose cluster lacks the
+  `AccessPolicy` CRD at startup logs a warning and runs without policies; apply the
+  CRD and restart it.
 - Who may create or change policies is decided by Kubernetes RBAC on the
   `accesspolicies` resource; the chart grants nothing by default.
 

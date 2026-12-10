@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -236,8 +237,11 @@ func (r *WorkspaceReconciler) ensureTunnel(ctx context.Context, ws *v1alpha1.Wor
 		if err := r.own(ws, tunnel, "Tunnel"); err != nil {
 			return err
 		}
-		// The workspace defines the tunnel; labels and the description stay the
-		// owner's to set through the management API.
+		// Access policies select tunnels by label, so the tunnel carries the
+		// workspace's labels; set them on the Workspace.
+		tunnel.Labels = tunnelLabels(ws, r.labels(ws))
+		// The workspace defines the tunnel; its Dev Tunnels labels and description stay
+		// the owner's to set through the management API.
 		tunnel.Spec.Owner = ws.Spec.Owner
 		tunnel.Spec.DisplayName = ws.Spec.DisplayName
 		tunnel.Spec.Ports = slices.Clone(ws.Spec.Ports)
@@ -248,6 +252,25 @@ func (r *WorkspaceReconciler) ensureTunnel(ctx context.Context, ws *v1alpha1.Wor
 		return nil, fmt.Errorf("reconciling Tunnel %s: %w", tunnel.Name, err)
 	}
 	return tunnel, nil
+}
+
+// tunnelLabels returns the labels of a workspace's tunnel: the workspace's own labels,
+// except those the operator sets (app.kubernetes.io/* and WorkspaceLabel), and the
+// operator's. The workspace decides them: labels put on the tunnel otherwise are
+// removed.
+func tunnelLabels(ws *v1alpha1.Workspace, operator map[string]string) map[string]string {
+	labels := make(map[string]string, len(ws.Labels)+len(operator))
+	for k, v := range ws.Labels {
+		if !operatorLabel(k) {
+			labels[k] = v
+		}
+	}
+	maps.Copy(labels, operator)
+	return labels
+}
+
+func operatorLabel(key string) bool {
+	return key == WorkspaceLabel || strings.HasPrefix(key, "app.kubernetes.io/")
 }
 
 // ensureStorage creates the workspace's claim. A claim kept from an earlier workspace

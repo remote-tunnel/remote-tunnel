@@ -11,3 +11,6 @@ server:
       -----BEGIN CERTIFICATE-----
       MIIBdTCCARugAwIBAgIUZXhhbXBsZSBjYSBmb3IgdGVzdHMwCgYIKoZIzj0EAwIw
       -----END CERTIFICATE-----
+# Only users an AccessPolicy allows may create tunnels.
+accessPolicies:
+  defaultCreate: false

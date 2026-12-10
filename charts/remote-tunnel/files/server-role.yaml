@@ -7,6 +7,14 @@ rules:
 - apiGroups:
   - remote-tunnel.github.io
   resources:
+  - accesspolicies
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - remote-tunnel.github.io
+  resources:
   - tunnels
   verbs:
   - create

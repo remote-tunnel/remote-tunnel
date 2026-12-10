@@ -134,6 +134,17 @@ server:
   tolerations: []
   affinity: {}
 
+# AccessPolicy resources in the release namespace grant users and groups access to
+# tunnels they do not own (examples: deploy/k8s/access-policy.yaml in the repository).
+# Who may create or change them is up to Kubernetes RBAC on accesspolicies: the chart
+# grants nobody. Helm does not add new CRDs on upgrade: after upgrading from a release
+# without AccessPolicy, apply the chart's crds/ and restart the server (it runs without
+# policies until it finds the CRD at startup).
+accessPolicies:
+  # Let every authenticated user create tunnels of their own. With false, only users an
+  # AccessPolicy grants create may.
+  defaultCreate: true
+
 operator:
   # Turns Workspaces into development pods. Without it, Tunnels still work.
   enabled: true

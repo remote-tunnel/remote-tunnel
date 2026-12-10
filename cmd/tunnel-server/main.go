@@ -23,6 +23,7 @@ import (
 	"github.com/go-logr/logr"
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
+	"github.com/remote-tunnel/remote-tunnel/internal/accesspolicy"
 	"github.com/remote-tunnel/remote-tunnel/internal/management"
 	"github.com/remote-tunnel/remote-tunnel/internal/oidcauth"
 	"github.com/remote-tunnel/remote-tunnel/internal/server"
@@ -54,6 +55,8 @@ func run() error {
 		storeKind     = flag.String("store", "memory", "where tunnels are kept: memory, or kubernetes for Tunnel resources")
 		namespace     = flag.String("namespace", "", "namespace of the Tunnel resources with -store kubernetes; defaults to the server pod's namespace")
 		tokenAudience = flag.String("token-review-audience", "", "also accept Kubernetes tokens issued for this audience, checked with the TokenReview API, e.g. remote-tunnel")
+		defaultCreate = flag.Bool("default-create", true, "let every authenticated user create tunnels; when false, only users an access policy allows to")
+		policyFile    = flag.String("access-policy-file", "", "YAML file of AccessPolicy resources granting access to others' tunnels, with -store memory (with -store kubernetes, the namespace's AccessPolicy resources are used)")
 
 		oidc oidcFlags
 	)
@@ -117,14 +120,26 @@ func run() error {
 			return err
 		}
 	}
+	var policies management.PolicySource
 	switch *storeKind {
 	case "memory":
+		if *policyFile != "" {
+			if policies, err = accesspolicy.LoadFile(*policyFile); err != nil {
+				return err
+			}
+		}
 	case "kubernetes":
+		if *policyFile != "" {
+			return errors.New("-access-policy-file is for -store memory: with -store kubernetes, create AccessPolicy resources")
+		}
 		if store, err = kube.store(); err != nil {
 			return err
 		}
-		if tunnelControllers, err = kube.controllers(); err != nil {
+		if tunnelControllers, err = kube.controllers(logger); err != nil {
 			return err
+		}
+		if tunnelControllers.policies != nil {
+			policies = tunnelControllers.policies
 		}
 	default:
 		return fmt.Errorf("unknown -store %q: use memory or kubernetes", *storeKind)
@@ -135,6 +150,10 @@ func run() error {
 			return err
 		}
 		authenticators = append(authenticators, review)
+	}
+
+	if !*defaultCreate && policies == nil {
+		logger.Warn("-default-create=false without access policies: no one can create tunnels")
 	}
 
 	var onHostChange func(string)
@@ -149,6 +168,9 @@ func run() error {
 		ClusterID:     *clusterID,
 		OnHostChange:  onHostChange,
 		OIDC:          oidcSettings,
+
+		Policies:       policies,
+		RestrictCreate: !*defaultCreate,
 
 		RelayURLFromRequest: *relayFromHost,
 		Logger:              logger,

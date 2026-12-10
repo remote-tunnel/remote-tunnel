@@ -40,6 +40,11 @@ type Config struct {
 	// OnHostChange, if set, is called when a tunnel's host connects or goes away; see
 	// relay.Config.OnHostChange. It must not block.
 	OnHostChange func(tunnelID string)
+	// Policies, if set, grant users access to tunnels they do not own; see
+	// management.Config.Policies.
+	Policies management.PolicySource
+	// RestrictCreate lets only users a policy allows create tunnels.
+	RestrictCreate bool
 	// OIDC, if set, is published at /.well-known/remote-tunnel so clients know how to
 	// sign in. The Authenticator must accept the provider's ID tokens.
 	OIDC *OIDCSettings
@@ -114,6 +119,8 @@ func New(cfg Config) (*Server, error) {
 		RelayURLFromRequest: cfg.RelayURLFromRequest,
 		ClusterID:           cfg.ClusterID,
 		OnTunnelDeleted:     tunnelRelay.DisconnectHost,
+		Policies:            cfg.Policies,
+		RestrictCreate:      cfg.RestrictCreate,
 		Logger:              cfg.Logger,
 	})
 	if err != nil {

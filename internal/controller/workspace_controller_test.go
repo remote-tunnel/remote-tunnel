@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -243,6 +244,46 @@ func TestWorkspaceLifecycle(t *testing.T) {
 }
 
 // Pods are immutable: a change to the workspace replaces its pod.
+func TestWorkspaceLabelsReachTheTunnel(t *testing.T) {
+	ws := workspace("alice-dev")
+	ws.Labels = map[string]string{
+		"team":                         "ml",
+		"project":                      "llm",
+		WorkspaceLabel:                 "someone-else",
+		"app.kubernetes.io/managed-by": "kubectl",
+	}
+	f := newFixture(t, ws)
+	f.reconcile("alice-dev")
+	tunnel := get(f, "alice-dev", &v1alpha1.Tunnel{})
+	want := map[string]string{
+		"team":                         "ml",
+		"project":                      "llm",
+		WorkspaceLabel:                 "alice-dev",
+		"app.kubernetes.io/name":       "workspace",
+		"app.kubernetes.io/managed-by": "tunnel-operator",
+	}
+	if !maps.Equal(tunnel.Labels, want) {
+		t.Errorf("tunnel labels = %v, want %v", tunnel.Labels, want)
+	}
+
+	// The workspace decides: a label removed from it, or put on the tunnel
+	// otherwise, goes.
+	tunnel.Labels["added-by-hand"] = "x"
+	if err := f.client.Update(context.Background(), tunnel); err != nil {
+		t.Fatal(err)
+	}
+	ws = get(f, "alice-dev", &v1alpha1.Workspace{})
+	delete(ws.Labels, "project")
+	if err := f.client.Update(context.Background(), ws); err != nil {
+		t.Fatal(err)
+	}
+	f.reconcile("alice-dev")
+	delete(want, "project")
+	if got := get(f, "alice-dev", &v1alpha1.Tunnel{}).Labels; !maps.Equal(got, want) {
+		t.Errorf("tunnel labels after the change = %v, want %v", got, want)
+	}
+}
+
 func TestWorkspaceChangeReplacesPod(t *testing.T) {
 	f := newFixture(t, workspace("alice-dev"))
 	f.reconcile("alice-dev")

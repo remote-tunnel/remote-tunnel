@@ -59,7 +59,12 @@ WebSocket → host's SSH session ← agent's relay host WebSocket. Both ends onl
   groups starting with `system:` come only from TokenReview.
   `permit`/`mayIssue` in `api.go` hold the authorization rules: owner may do anything;
   a tunnel's `HostIdentity` (a ServiceAccount named in the Tunnel's `spec.host`) may only
-  serve it; host credentials may not change the ports of a tunnel with a host identity.
+  serve it; host credentials may not change the ports of a tunnel with a host identity;
+  then access policies (`policy.go`, `Config.Policies`) grant the permission of each
+  `operation`. Policies never grant hosting, and a `manage` token needs both `update`
+  and `delete`. The server reads `AccessPolicy` resources through the controller-runtime
+  cache (`kubestore.Policies`, converted by `internal/accesspolicy`), or a file with the
+  memory store; without the CRD it runs without policies.
 - **Tunnel instance**: every tunnel has an instance id (memory store: random; Kubernetes
   store: the resource UID). Tokens carry it, the relay authorizer checks it, the relay
   remembers which instance each host was admitted for, and deletion disconnects only that
@@ -92,7 +97,9 @@ WebSocket → host's SSH session ← agent's relay host WebSocket. Both ends onl
   naming it as host, an optional PVC and a pod (init container installs the agent from
   the agent image, which then takes over the user image's entrypoint). Pods are replaced
   when the hash of their generated spec changes or when they end (e.g. evicted). Workspaces must be in the server's
-  namespace. `spec.vscode.server` becomes `-vscode-server-default`. Status: `phase`,
+  namespace. `spec.vscode.server` becomes `-vscode-server-default`. A workspace's labels
+  (except `app.kubernetes.io/*` and its workspace label) are its Tunnel's labels, for
+  access policy selectors. Status: `phase`,
   `Ready` and `StorageResized` conditions, `uri` (`ConnectURI`: with `-public-url` the
   authority is `vstunnel+<name>.<hex of
   {"server": url}>`, the format the extension's `src/authority.ts` parses; keep the two in

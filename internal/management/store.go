@@ -27,6 +27,10 @@ type Tunnel struct {
 	// Stores fill it from their own data, such as a Tunnel resource's spec.host; the
 	// management API never sets it.
 	HostIdentity string
+	// ObjectLabels are the labels of the resource a store keeps the tunnel in, such as
+	// a Tunnel resource's metadata labels, for access policy selectors. Stores fill it;
+	// the management API never sets it.
+	ObjectLabels map[string]string
 	Name         string
 	Description  string
 	Labels       []string
@@ -54,6 +58,7 @@ type Endpoint struct {
 
 func (t Tunnel) clone() Tunnel {
 	t.Labels = slices.Clone(t.Labels)
+	t.ObjectLabels = maps.Clone(t.ObjectLabels)
 	t.Ports = maps.Clone(t.Ports)
 	for number, port := range t.Ports {
 		port.Labels = slices.Clone(port.Labels)
@@ -80,8 +85,8 @@ type Store interface {
 	Update(ctx context.Context, id string, change func(*Tunnel) error) (Tunnel, error)
 	// Delete returns ErrNotFound if there is no such tunnel.
 	Delete(ctx context.Context, id string) error
-	// ListByOwner returns the owner's tunnels ordered by id.
-	ListByOwner(ctx context.Context, owner string) ([]Tunnel, error)
+	// List returns every tunnel, ordered by id.
+	List(ctx context.Context) ([]Tunnel, error)
 }
 
 // MemoryStore keeps tunnels in memory. Everything is lost when the process exits.
@@ -128,6 +133,7 @@ func (s *MemoryStore) Update(_ context.Context, id string, change func(*Tunnel) 
 		return Tunnel{}, err
 	}
 	updated.ID, updated.Instance, updated.HostIdentity = id, stored.Instance, stored.HostIdentity
+	updated.ObjectLabels = maps.Clone(stored.ObjectLabels)
 	s.tunnels[id] = updated.clone()
 	return updated, nil
 }
@@ -142,23 +148,12 @@ func (s *MemoryStore) Delete(_ context.Context, id string) error {
 	return nil
 }
 
-func (s *MemoryStore) ListByOwner(_ context.Context, owner string) ([]Tunnel, error) {
+func (s *MemoryStore) List(context.Context) ([]Tunnel, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var owned []Tunnel
-	for _, tunnel := range s.tunnels {
-		if tunnel.Owner == owner {
-			owned = append(owned, tunnel.clone())
-		}
+	tunnels := make([]Tunnel, 0, len(s.tunnels))
+	for _, id := range slices.Sorted(maps.Keys(s.tunnels)) {
+		tunnels = append(tunnels, s.tunnels[id].clone())
 	}
-	slices.SortFunc(owned, func(a, b Tunnel) int {
-		if a.ID < b.ID {
-			return -1
-		}
-		if a.ID > b.ID {
-			return 1
-		}
-		return 0
-	})
-	return owned, nil
+	return tunnels, nil
 }

@@ -69,6 +69,10 @@ spec:
             - -oidc-scopes={{ join "," .scopes }}
             {{- end }}
             {{- end }}
+            {{- /* Guarded: helm upgrade --reuse-values leaves out keys new in the chart. */}}
+            {{- if and .Values.accessPolicies (hasKey .Values.accessPolicies "defaultCreate") (not .Values.accessPolicies.defaultCreate) }}
+            - -default-create=false
+            {{- end }}
             {{- if .Values.server.relayURLFromRequest }}
             - -relay-url-from-request
             {{- end }}

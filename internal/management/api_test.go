@@ -458,9 +458,9 @@ func TestMemoryStoreDoesNotShareState(t *testing.T) {
 
 	_, _ = store.Create(ctx, Tunnel{ID: "a0", Owner: "alice"})
 	_, _ = store.Create(ctx, Tunnel{ID: "b0", Owner: "bob"})
-	owned, _ := store.ListByOwner(ctx, "alice")
-	if len(owned) != 2 || owned[0].ID != "a0" || owned[1].ID != "t1" {
-		t.Errorf("alice's tunnels = %+v", owned)
+	all, _ := store.List(ctx)
+	if len(all) != 3 || all[0].ID != "a0" || all[1].ID != "b0" || all[2].ID != "t1" {
+		t.Errorf("tunnels = %+v", all)
 	}
 	if err := store.Delete(ctx, "t1"); err != nil {
 		t.Fatal(err)
